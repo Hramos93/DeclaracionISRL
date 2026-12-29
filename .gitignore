@@ -1,0 +1,56 @@
+# Dependencias y compilación Frontend
+node_modules/
+dist/
+build/
+.next/
+out/
+*.tsbuildinfo
+
+# Entorno virtual y caché Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# Bases de datos locales SQLite y almacenamiento local de comprobantes
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+backend/data/
+backend/storage_local/
+
+# Variables de entorno y credenciales (Blindaje de Ciberseguridad)
+.env
+.env.*
+!.env.example
+!.env.cloud.example
+*.pem
+*.key
+*credentials*.json
+*token*.json
+*recovery*
+
+# Archivos sensibles subidos (permitiendo ejemplos JSON anonimizados en docs)
+docs/fiscal-ve/ejemplos-tickets/*.pdf
+docs/fiscal-ve/ejemplos-tickets/*.jpg
+docs/fiscal-ve/ejemplos-tickets/*.jpeg
+docs/fiscal-ve/ejemplos-tickets/*.png
+docs/fiscal-ve/ejemplos-tickets/*.heic
+
+# Memoria interna de ejecuciones del Harness
+memory/plans/*.json
+memory/consensus/*.json
+memory/tasks/*.json
+memory/security/*.json
+memory/qa/*.json
+
+# Sistema y editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log

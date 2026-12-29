@@ -1,0 +1,32 @@
+[project]
+name = "factuve-backend"
+version = "0.1.0"
+description = "API de extracción fiscal, cuadre de IVA venezolano y Libro de Compras para FactuVE"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "pydantic>=2.9.0",
+    "python-multipart>=0.0.12",
+    "openpyxl>=3.1.5",
+    "httpx>=0.27.0",
+    "Pillow>=10.4.0",
+    "pillow-heif>=0.18.0",
+    "pypdf>=5.0.0",
+    "pypdfium2>=4.30.0",
+    "pytesseract>=0.3.13",
+]
+
+[project.optional-dependencies]
+cloud = [
+    "sqlalchemy>=2.0.35",
+    "psycopg[binary]>=3.2.0",
+    "libsql-experimental>=0.0.55",
+]
+dev = [
+    "pytest>=8.3.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

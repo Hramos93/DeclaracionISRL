@@ -1,0 +1,31 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "ProjectTask",
+  "type": "object",
+  "required": ["taskId", "planId", "title", "assignedAgent", "status"],
+  "properties": {
+    "taskId": { "type": "string" },
+    "planId": { "type": "string" },
+    "title": { "type": "string" },
+    "assignedAgent": {
+      "type": "string",
+      "enum": [
+        "cybersecurity_engineer",
+        "software_engineer",
+        "business_domain_specialist",
+        "ux_customer_experience",
+        "qa_engineer"
+      ]
+    },
+    "status": {
+      "type": "string",
+      "enum": ["pending", "in_progress", "completed", "failed"]
+    },
+    "createdAt": { "type": "string" },
+    "completedAt": { "type": "string" },
+    "filesChanged": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  }
+}

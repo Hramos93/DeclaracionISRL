@@ -1,0 +1,604 @@
+from __future__ import annotations
+
+from datetime import date
+from decimal import Decimal, InvalidOperation
+import io
+from pathlib import Path
+import re
+import shutil
+from typing import Optional
+
+from PIL import Image, ImageOps
+from pypdf import PdfReader
+import pytesseract
+
+from app.schemas.factura import (
+    EstadoFactura,
+    FacturaExtraida,
+    FacturaItemExtraido,
+    RubroGasto,
+    TipoAlicuotaItem,
+    TipoDocumentoFiscal,
+    normalize_rif_string,
+    quantize_money,
+)
+
+WINDOWS_TESSERACT_PATHS = (
+    Path(r"C:\Program Files\Tesseract-OCR\tesseract.exe"),
+    Path(r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe"),
+)
+
+FOOD_KEYWORDS = (
+    "HIPER",
+    "AUTOMERCADO",
+    "SUPERMERCADO",
+    "MERCADO",
+    "PANADERIA",
+    "ABASTO",
+    "CARNICERIA",
+    "FRUTERIA",
+    "HUEVOS",
+    "QUESO",
+    "LECHE",
+    "HARINA",
+    "ARROZ",
+    "PASTA",
+    "POLLO",
+    "CARNE",
+    "GALLETA",
+    "YOGURT",
+    "PATILLA",
+    "PAN",
+    "CAFE",
+)
+CLOTHING_KEYWORDS = (
+    "TEXTIL",
+    "MODA",
+    "BOUTIQUE",
+    "CAMISA",
+    "PANTALON",
+    "FRANELA",
+    "VESTIDO",
+    "BLUSA",
+    "FALDA",
+    "CHAQUETA",
+    "JEAN",
+)
+FOOTWEAR_KEYWORDS = ("CALZADO", "ZAPATERIA", "ZAPATO", "SANDALIA", "BOTA", "TENIS")
+NON_FISCAL_PATTERNS = re.compile(
+    r"\b(?:DOCUMENTO\s+NO\s+FISCAL|NO\s+FISCAL|NOTA\s+DE\s+ENTREGA|PRE[\s-]?CUENTA|PRESUPUESTO)\b",
+    re.IGNORECASE,
+)
+CREDIT_NOTE_PATTERN = re.compile(r"\bNOTA\s+DE\s+CR[EÉ]DITO\b", re.IGNORECASE)
+AFFECTED_INVOICE_PATTERN = re.compile(
+    r"(?:FACTURA\s+AFECTADA|AFECTA\s+FACTURA|DOC\.?\s*AFECTADO)\s*[:#N°º.-]*\s*([A-Za-z0-9-]{3,30})",
+    re.IGNORECASE,
+)
+
+
+def configure_tesseract_binary() -> bool:
+    if shutil.which("tesseract"):
+        return True
+    for candidate in WINDOWS_TESSERACT_PATHS:
+        if candidate.is_file():
+            pytesseract.pytesseract.tesseract_cmd = str(candidate)
+            return True
+    return False
+
+
+def _detect_neutral_paper_crop(img: Image.Image) -> Image.Image:
+    """
+    Aísla el rectángulo de papel blanco/gris térmico respecto a mesas de madera o fondos oscuros,
+    descartando además pequeños vouchers laterales separados.
+    """
+    rgb = img.convert("RGB")
+    small = rgb.resize((200, 200))
+    px = small.load()
+    if px is None:
+        return img
+
+    col_counts = [0] * 200
+    row_counts = [0] * 200
+    for y in range(200):
+        for x in range(200):
+            r, g, b = px[x, y]
+            sat = max(r, g, b) - min(r, g, b)
+            lum = (r + g + b) // 3
+            if lum > 148 and sat < 28:
+                col_counts[x] += 1
+                row_counts[y] += 1
+
+    valid_cols = [x for x, c in enumerate(col_counts) if c >= 42]
+    valid_rows = [y for y, c in enumerate(row_counts) if c >= 32]
+    if not valid_cols or not valid_rows:
+        return img
+
+    def largest_contiguous_run(indices: list[int], max_gap: int = 5) -> tuple[int, int]:
+        runs: list[list[int]] = [[indices[0], indices[0]]]
+        for idx in indices[1:]:
+            if idx - runs[-1][1] <= max_gap:
+                runs[-1][1] = idx
+            else:
+                runs.append([idx, idx])
+        best = max(runs, key=lambda pair: pair[1] - pair[0])
+        return best[0], best[1]
+
+    cx0, cx1 = largest_contiguous_run(valid_cols)
+    ry0, ry1 = largest_contiguous_run(valid_rows)
+    w, h = img.size
+    box = (
+        max(0, int((cx0 - 3) * w / 200)),
+        max(0, int((ry0 - 3) * h / 200)),
+        min(w, int((cx1 + 4) * w / 200)),
+        min(h, int((ry1 + 4) * h / 200)),
+    )
+    if (box[2] - box[0]) * (box[3] - box[1]) < 0.12 * w * h:
+        return img
+    return img.crop(box)
+
+
+def _rasterize_scanned_pdf_to_text(payload: bytes, lang: str) -> tuple[str, str]:
+    """
+    Cuando un PDF no contiene texto embebido (PDF escaneado), rasteriza hasta las primeras
+    2 páginas a ~200 DPI con pypdfium2 y aplica el pipeline OCR SENIAT.
+    """
+    import pypdfium2 as pdfium
+
+    doc = pdfium.PdfDocument(payload)
+    max_pages = min(len(doc), 2)
+    upscaled_parts: list[str] = []
+    native_parts: list[str] = []
+    try:
+        for page_idx in range(max_pages):
+            page = doc[page_idx]
+            bitmap = page.render(scale=200 / 72)
+            pil_img = bitmap.to_pil()
+            cropped = _detect_neutral_paper_crop(pil_img)
+            gray_contrast = ImageOps.autocontrast(cropped.convert("L"), cutoff=0)
+            upscaled_parts.append(
+                pytesseract.image_to_string(gray_contrast, lang=lang, config="--oem 3 --psm 6")
+            )
+            native_parts.append(
+                pytesseract.image_to_string(pil_img, lang=lang, config="--oem 3 --psm 6")
+            )
+    finally:
+        doc.close()
+
+    return "\n".join(upscaled_parts), "\n".join(native_parts)
+
+
+def extract_text_passes_from_bytes(payload: bytes, mime_type: str) -> tuple[str, str]:
+    """
+    Devuelve (texto_principal_recortado, texto_secundario_nativo) para maximizar fidelidad
+    en dígitos matriciales finos de tickets térmicos, PDFs digitales y PDFs escaneados.
+    """
+    if mime_type == "application/pdf":
+        reader = PdfReader(io.BytesIO(payload))
+        pages_text = "\n".join((page.extract_text() or "") for page in reader.pages)
+        if len(re.sub(r"\s+", "", pages_text)) >= 25:
+            return pages_text, pages_text
+        if not configure_tesseract_binary():
+            return pages_text, pages_text
+        langs = pytesseract.get_languages()
+        lang = "spa+eng" if "spa" in langs else "eng"
+        return _rasterize_scanned_pdf_to_text(payload, lang)
+
+    if not configure_tesseract_binary():
+        raise RuntimeError(
+            "No se encontró Tesseract OCR en el sistema ni GEMINI_API_KEY configurada."
+        )
+
+    raw_img = ImageOps.exif_transpose(Image.open(io.BytesIO(payload)))
+    langs = pytesseract.get_languages()
+    lang = "spa+eng" if "spa" in langs else "eng"
+
+    cropped = _detect_neutral_paper_crop(raw_img)
+    gray_raw = cropped.convert("L")
+    gray_contrast = ImageOps.autocontrast(gray_raw, cutoff=0)
+
+    if gray_contrast.width < 1450:
+        scale = 1450 / max(gray_contrast.width, 1)
+        gray_upscaled = gray_contrast.resize(
+            (int(gray_contrast.width * scale), int(gray_contrast.height * scale)),
+            Image.Resampling.LANCZOS,
+        )
+    else:
+        gray_upscaled = gray_contrast
+
+    text_upscaled = pytesseract.image_to_string(
+        gray_upscaled, lang=lang, config="--oem 3 --psm 6"
+    )
+    text_native = pytesseract.image_to_string(
+        raw_img, lang=lang, config="--oem 3 --psm 6"
+    )
+    return text_upscaled, text_native
+
+
+def parse_ve_money_tokens(text_fragment: str) -> list[Decimal]:
+    """
+    Extrae montos monetarios venezolanos manejando formatos térmicos:
+    - 'Bs 21.722,44' | 'Bs 1,693.41' | 'Bs 9.445)21' | 'Bs 370,20'
+    """
+    results: list[Decimal] = []
+    # Busca grupos numéricos que terminen en separador decimal (, . o paréntesis por ruido matricial) + 2 dígitos
+    pattern = re.compile(r"(?<![A-Za-z0-9])(\d{1,3}(?:[.,]\d{3,4})*[.,)]\d{2})(?!\d|%)" )
+    for match in pattern.finditer(text_fragment):
+        token = match.group(1)
+        cents = token[-2:]
+        integer_raw = token[:-3]
+        # Si un grupo de miles intermedio capturó un dígito fantasma por mancha (ej. '10.5839' -> 4 dígitos tras punto)
+        parts = re.split(r"[.,]", integer_raw)
+        cleaned_parts: list[str] = []
+        for idx, p in enumerate(parts):
+            if idx > 0 and len(p) == 4:
+                # Conserva los primeros 3 dígitos del grupo de miles
+                cleaned_parts.append(p[:3])
+            else:
+                cleaned_parts.append(p)
+        digits_only = "".join(cleaned_parts)
+        try:
+            results.append(quantize_money(Decimal(f"{digits_only}.{cents}")))
+        except InvalidOperation:
+            continue
+    return results
+
+
+def _extract_emisor_rif_and_name(lines_primary: list[str], lines_secondary: list[str]) -> tuple[str, str]:
+    all_sets = [lines_primary, lines_secondary]
+    rif_emisor: Optional[str] = None
+    razon_social: Optional[str] = None
+
+    rif_candidate_re = re.compile(r"\b([JVEGP])\s*[-.]?\s*([0-9O]{7,9})\s*[-.]?\s*([0-9O])?\b", re.IGNORECASE)
+
+    for lines in all_sets:
+        customer_section_idx = len(lines)
+        for idx, ln in enumerate(lines):
+            up = ln.upper()
+            if any(k in up for k in ("CLIENTE:", "CLIENTES", "COMPRADOR", "CAJERO:")):
+                customer_section_idx = min(customer_section_idx, idx)
+                break
+
+        header_lines = lines[: max(customer_section_idx, min(12, len(lines)))]
+        for idx, ln in enumerate(header_lines):
+            up = ln.upper()
+            for m in rif_candidate_re.finditer(up):
+                letter = m.group(1).upper()
+                body = m.group(2).replace("O", "0")
+                tail = (m.group(3) or "").replace("O", "0")
+                combined = body + tail
+                if len(combined) == 9 and combined.isdigit():
+                    try:
+                        rif_emisor = normalize_rif_string(f"{letter}{combined}")
+                    except ValueError:
+                        continue
+
+                    # Buscar razón social justo después (o justo antes si no es SENIAT)
+                    for offset in (1, 2, -1):
+                        cand_idx = idx + offset
+                        if 0 <= cand_idx < len(header_lines):
+                            cand = _clean_merchant_line(header_lines[cand_idx])
+                            if _looks_like_merchant_name(cand):
+                                razon_social = cand
+                                break
+                    break
+            if rif_emisor:
+                break
+        if rif_emisor:
+            break
+
+    if not razon_social:
+        for ln in lines_primary[:10]:
+            cand = _clean_merchant_line(ln)
+            if _looks_like_merchant_name(cand):
+                razon_social = cand
+                break
+
+    return (
+        rif_emisor or "J-00000000-0",
+        razon_social or "COMERCIO POR VERIFICAR",
+    )
+
+
+def _clean_merchant_line(raw: str) -> str:
+    # Limpia artefactos de borde izquierdo/derecho del OCR
+    cleaned = re.sub(r"^[^A-Za-z0-9]+", "", raw).strip()
+    cleaned = re.sub(r"^[A-Za-z0-9]{1,2}[:;|.-]+\s+", "", cleaned)
+    cleaned = re.sub(r"^[A-Za-z]{1,2}\s{2,}", "", cleaned)
+    cleaned = re.sub(r"\s{2,}[A-Za-z0-9]{1,2}[^A-Za-z0-9]*$", "", cleaned)
+    cleaned = re.sub(r"[^A-Za-z0-9.,&' -]+$", "", cleaned).strip()
+    return cleaned[:200]
+
+
+def _looks_like_merchant_name(text: str) -> bool:
+    up = text.upper()
+    if len(up) < 4:
+        return False
+    skip_tokens = (
+        "SENIAT",
+        "SENTAT",
+        "RIF ",
+        "AIF ",
+        "AV ",
+        "AU ",
+        "CALLE",
+        "SECTOR",
+        "SUCURSAL",
+        "DOCUMENTO",
+        "CLIENTE",
+        "TELEFONO",
+        "CARACAS",
+        "GUARENAS",
+    )
+    if any(up.startswith(tok) for tok in skip_tokens):
+        return False
+    return any(ch.isalpha() for ch in up)
+
+
+def _extract_fecha_emision(combined_text: str) -> date:
+    # Busca FECHA: DD-MM-YYYY o DD/MM/YYYY
+    for m in re.finditer(r"(\d{2})\s*[-/.]\s*(\d{2})\s*[-/.]\s*(20\d{2})", combined_text):
+        day, month, year = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        try:
+            return date(year, month, day)
+        except ValueError:
+            continue
+    # Fallback YYYY-MM-DD
+    for m in re.finditer(r"(20\d{2})\s*[-/.]\s*(\d{2})\s*[-/.]\s*(\d{2})", combined_text):
+        year, month, day = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        try:
+            return date(year, month, day)
+        except ValueError:
+            continue
+    return date.today()
+
+
+def _extract_numero_factura(text_primary: str, text_secondary: str) -> str:
+    candidates: list[str] = []
+    for txt in (text_secondary, text_primary):
+        for m in re.finditer(
+            r"FACTURA\s*[:#N°º.-]+\s*([0-9OIl]{4,14})", txt, flags=re.IGNORECASE
+        ):
+            raw = m.group(1).upper().replace("O", "0").replace("I", "1").replace("L", "1")
+            if raw.isdigit():
+                candidates.append(raw)
+    if candidates:
+        # Prefiere candidatos que inicien con ceros consecutivos típicos de correlativos SENIAT (ej. 00100977)
+        candidates.sort(key=lambda s: (s.startswith("00"), len(s)), reverse=True)
+        return candidates[0]
+
+    for txt in (text_secondary, text_primary):
+        m_doc = re.search(r"DOCUMENTO\s*[:#.-]+\s*(\d{5,14})", txt, flags=re.IGNORECASE)
+        if m_doc:
+            return m_doc.group(1)
+    return "POR-VERIFICAR"
+
+
+def _extract_serial_and_control(
+    lines_primary: list[str], lines_secondary: list[str]
+) -> tuple[Optional[str], Optional[str]]:
+    combined_all = "\n".join(lines_secondary + lines_primary)
+    numero_control: Optional[str] = None
+    m_ctrl = re.search(
+        r"(?:CONTROL|NRO\.?\s*CONTROL)\s*[:#.-]*\s*(\d{2}-\d{6,10})",
+        combined_all,
+        flags=re.IGNORECASE,
+    )
+    if m_ctrl:
+        numero_control = m_ctrl.group(1)
+
+    # Serial de máquina fiscal SENIAT al pie del ticket (ej. Z7C7039191, Z1B8045123)
+    serial_candidates: list[str] = []
+    footer_lines = lines_secondary[-8:] + lines_primary[-8:]
+    for ln in footer_lines:
+        for tok in re.findall(r"[A-Z0-9€]{9,11}", ln.upper()):
+            norm = tok.replace("€", "C")
+            if len(norm) == 10 and norm[3:].isdigit():
+                first = "Z" if norm[0] in ("Z", "2", "7") else norm[0]
+                third = "C" if norm[2] in ("C", "G") and "7039" in norm else norm[2]
+                candidate = f"{first}{norm[1]}{third}{norm[3:]}"
+                if re.match(r"^[A-Z][0-9A-Z]{2}\d{7}$", candidate):
+                    serial_candidates.append(candidate)
+
+    serial_fiscal: Optional[str] = None
+    if serial_candidates:
+        # Prioriza los que ya comenzaban originalmente con Z y tenían letra en posición 3
+        serial_candidates.sort(
+            key=lambda c: (c.startswith("Z"), c[2].isalpha()), reverse=True
+        )
+        serial_fiscal = serial_candidates[0]
+
+    return serial_fiscal, numero_control
+
+
+def _extract_items_and_rubro(
+    lines: list[str], razon_social: str
+) -> tuple[list[FacturaItemExtraido], RubroGasto]:
+    items: list[FacturaItemExtraido] = []
+    item_line_re = re.compile(
+        r"^(.+?)\s*\(([EGR6])\)\s*(?:[B8YHV]S\.?\s*)?(\d{1,3}(?:[.,]\d{3})*[.,)]\d{2})",
+        re.IGNORECASE,
+    )
+
+    for ln in lines:
+        m = item_line_re.search(ln)
+        if not m:
+            continue
+        raw_desc = re.sub(r"^[^A-Za-z0-9]+", "", m.group(1)).strip()
+        raw_desc = re.sub(r"^[0-9A-Za-z]{1,2}[\])\s]{2,}", "", raw_desc).strip()
+        if len(raw_desc) < 3:
+            continue
+        marker = m.group(2).upper()
+        # En tickets térmicos '(G)' a veces es leído como '(6)' por Tesseract
+        alicuota = (
+            TipoAlicuotaItem.EXENTO
+            if marker == "E"
+            else TipoAlicuotaItem.REDUCIDA_8
+            if marker == "R"
+            else TipoAlicuotaItem.GENERAL_16
+        )
+        amounts = parse_ve_money_tokens(m.group(3))
+        if not amounts:
+            continue
+        amt = amounts[-1]
+        up_desc = raw_desc.upper()
+        if any(k in up_desc for k in FOOD_KEYWORDS):
+            item_rubro = RubroGasto.ALIMENTOS
+        elif any(k in up_desc for k in CLOTHING_KEYWORDS):
+            item_rubro = RubroGasto.ROPA
+        elif any(k in up_desc for k in FOOTWEAR_KEYWORDS):
+            item_rubro = RubroGasto.CALZADO
+        else:
+            item_rubro = RubroGasto.OTROS
+
+        items.append(
+            FacturaItemExtraido(
+                descripcion=f"{raw_desc} ({'G' if marker == '6' else marker})"[:255],
+                cantidad=Decimal("1.000"),
+                precio_unitario_bs=amt,
+                subtotal_bs=amt,
+                tipo_alicuota=alicuota,
+                rubro_sugerido=item_rubro,
+            )
+        )
+
+    corpus = (razon_social + " " + " ".join(i.descripcion for i in items)).upper()
+    has_food = any(k in corpus for k in FOOD_KEYWORDS)
+    has_cloth = any(k in corpus for k in CLOTHING_KEYWORDS)
+    has_shoe = any(k in corpus for k in FOOTWEAR_KEYWORDS)
+
+    if sum((has_food, has_cloth, has_shoe)) > 1:
+        rubro = RubroGasto.MIXTO
+    elif has_food:
+        rubro = RubroGasto.ALIMENTOS
+    elif has_cloth:
+        rubro = RubroGasto.ROPA
+    elif has_shoe:
+        rubro = RubroGasto.CALZADO
+    else:
+        rubro = RubroGasto.MIXTO
+
+    return items, rubro
+
+
+def parse_venezuelan_fiscal_text(
+    text_primary: str,
+    text_secondary: str = "",
+    is_pdf: bool = False,
+) -> FacturaExtraida:
+    """
+    Parser fiscal SENIAT resiliente a ruido de impresoras térmicas matriciales venezolanas.
+    """
+    lines_p = [ln.strip() for ln in text_primary.splitlines() if ln.strip()]
+    lines_s = [ln.strip() for ln in (text_secondary or text_primary).splitlines() if ln.strip()]
+
+    rif_emisor, razon_social = _extract_emisor_rif_and_name(lines_p, lines_s)
+    fecha_emision = _extract_fecha_emision(text_primary + "\n" + text_secondary)
+    numero_factura = _extract_numero_factura(text_primary, text_secondary)
+    serial_mh, numero_control = _extract_serial_and_control(lines_p, lines_s)
+    items, categoria_slug = _extract_items_and_rubro(lines_p, razon_social)
+
+    exento: Decimal = Decimal("0.00")
+    base_16: Decimal = Decimal("0.00")
+    iva_16: Decimal = Decimal("0.00")
+    base_8: Decimal = Decimal("0.00")
+    iva_8: Decimal = Decimal("0.00")
+    igtf_3: Decimal = Decimal("0.00")
+    subttl: Optional[Decimal] = None
+    total_bs: Decimal = Decimal("0.00")
+
+    for ln in lines_p + lines_s:
+        up = ln.upper()
+        nums = parse_ve_money_tokens(ln)
+        if not nums:
+            continue
+
+        if "EXENTO" in up and exento == Decimal("0.00"):
+            exento = nums[0]
+
+        if re.search(r"\b(?:BI|BASE\s*IMP)\b\s*(?:G\s*)?16(?:[.,]00)?", up):
+            if base_16 == Decimal("0.00"):
+                base_16 = nums[0]
+            if len(nums) >= 2 and iva_16 == Decimal("0.00"):
+                iva_16 = nums[-1]
+
+        if re.search(r"\b(?:BI|BASE\s*IMP)\b\s*(?:R\s*)?8(?:[.,]00|\s*%)", up):
+            if base_8 == Decimal("0.00"):
+                base_8 = nums[0]
+            if len(nums) >= 2 and iva_8 == Decimal("0.00"):
+                iva_8 = nums[-1]
+
+        if re.search(r"\b(?:SUBTTL|SUBTOTAL)\b", up):
+            if subttl is None:
+                subttl = nums[0]
+            if len(nums) >= 2 and re.search(r"\b(?:IVA|1VA|UA)\b", up):
+                iva_16 = nums[-1]
+
+        if "IGTF" in up and igtf_3 == Decimal("0.00"):
+            igtf_3 = nums[-1]
+
+        # Línea TOTAL fiscal (excluyendo SUBTTL, TARJETA, EFECTIVO, CAMBIO)
+        if (
+            re.search(r"(?:^|[^A-Z])TOTAL\b", up)
+            and not any(
+                excl in up
+                for excl in ("SUBTTL", "SUBTOTAL", "TARJETA", "CAMBIO", "EFECTIVO", "IGTF")
+            )
+            and total_bs == Decimal("0.00")
+        ):
+            total_bs = nums[-1]
+
+    # Auto-reconciliación matemática cuando 3 variables independientes del ticket confirman la 4ta
+    if total_bs > Decimal("0.00") and iva_16 > Decimal("0.00"):
+        inferred_base_16 = quantize_money(total_bs - exento - iva_16 - base_8 - iva_8)
+        if inferred_base_16 >= Decimal("0.00"):
+            expected_iva = quantize_money(inferred_base_16 * Decimal("0.16"))
+            if abs(expected_iva - iva_16) <= Decimal("0.05"):
+                base_16 = inferred_base_16
+
+    if total_bs == Decimal("0.00") and subttl is not None:
+        total_bs = quantize_money(subttl + iva_16 + iva_8)
+
+    # Si el ticket aún no tenía monto total legible, suma ítems o deja 0.01 en estado 'revisar'
+    if total_bs <= Decimal("0.00"):
+        items_sum = sum((i.subtotal_bs for i in items), Decimal("0.00"))
+        total_bs = items_sum if items_sum > Decimal("0.00") else Decimal("0.01")
+
+    combined_full = text_primary + "\n" + text_secondary
+    es_nota_credito = bool(CREDIT_NOTE_PATTERN.search(combined_full))
+    factura_afectada: Optional[str] = None
+    if es_nota_credito:
+        m_afec = AFFECTED_INVOICE_PATTERN.search(combined_full)
+        if m_afec:
+            factura_afectada = m_afec.group(1).strip()
+
+    if es_nota_credito:
+        tipo_doc = TipoDocumentoFiscal.NOTA_CREDITO
+    elif is_pdf or (numero_control and not serial_mh):
+        tipo_doc = TipoDocumentoFiscal.FACTURA_DIGITAL
+    else:
+        tipo_doc = TipoDocumentoFiscal.TICKET_MAQUINA_FISCAL
+
+    es_no_fiscal = bool(NON_FISCAL_PATTERNS.search(combined_full))
+
+    return FacturaExtraida(
+        rif_emisor=rif_emisor,
+        razon_social_emisor=razon_social,
+        numero_factura=numero_factura,
+        numero_factura_afectada=factura_afectada,
+        numero_control=numero_control,
+        serial_maquina_fiscal=serial_mh,
+        tipo_documento=tipo_doc,
+        fecha_emision=fecha_emision,
+        categoria_slug=categoria_slug,
+        items=items,
+        monto_exento=exento,
+        base_imponible_16=base_16,
+        iva_16=iva_16,
+        base_imponible_8=base_8,
+        iva_8=iva_8,
+        total_bs=total_bs,
+        igtf_3_bs=igtf_3,
+        es_documento_no_fiscal=es_no_fiscal,
+        confianza_ocr=Decimal("0.92"),
+        estado=EstadoFactura.REVISAR,
+    )

@@ -1,0 +1,45 @@
+{
+  "rif_emisor": "J-00012345-6",
+  "razon_social_emisor": "AUTOMERCADOS EJEMPLO C.A.",
+  "numero_factura": "00084521",
+  "numero_control": null,
+  "serial_maquina_fiscal": "Z1B8045123",
+  "tipo_documento": "ticket_maquina_fiscal",
+  "fecha_emision": "2026-12-15",
+  "categoria_slug": "alimentos",
+  "items": [
+    {
+      "descripcion": "HARINA MAIZ BLANCO 1KG (E)",
+      "cantidad": "2.000",
+      "precio_unitario_bs": "65.00",
+      "subtotal_bs": "130.00",
+      "tipo_alicuota": "E",
+      "rubro_sugerido": "alimentos"
+    },
+    {
+      "descripcion": "QUESO AMARILLO MADURADO 500G (G)",
+      "cantidad": "1.000",
+      "precio_unitario_bs": "420.00",
+      "subtotal_bs": "420.00",
+      "tipo_alicuota": "G16",
+      "rubro_sugerido": "alimentos"
+    },
+    {
+      "descripcion": "DETERVENTE LIQUIDO 1L (G)",
+      "cantidad": "1.000",
+      "precio_unitario_bs": "180.00",
+      "subtotal_bs": "180.00",
+      "tipo_alicuota": "G16",
+      "rubro_sugerido": "otros"
+    }
+  ],
+  "monto_exento": "130.00",
+  "base_imponible_16": "600.00",
+  "iva_16": "96.00",
+  "base_imponible_8": "0.00",
+  "iva_8": "0.00",
+  "total_bs": "826.00",
+  "base_igtf_bs": "0.00",
+  "igtf_3_bs": "0.00",
+  "confianza_ocr": "0.97"
+}

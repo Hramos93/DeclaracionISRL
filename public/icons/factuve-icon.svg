@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" role="img" aria-label="FactuVE">
+  <rect width="192" height="192" rx="40" fill="#0f172a" />
+  <path d="M52 40h88a12 12 0 0 1 12 12v100l-18-12-18 12-20-12-20 12-18-12-18 12V52a12 12 0 0 1 12-12Z" fill="#10b981" />
+  <path d="M70 74h52M70 96h52M70 118h32" stroke="#0f172a" stroke-width="10" stroke-linecap="round" />
+</svg>

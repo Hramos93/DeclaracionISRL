@@ -1,0 +1,37 @@
+{
+  "projectName": "FactuVE",
+  "version": "1.0.0",
+  "environment": "Gemini-Antigravity",
+  "consensus": {
+    "requiredAgents": [
+      "cybersecurity_engineer",
+      "software_engineer",
+      "business_domain_specialist",
+      "ux_customer_experience",
+      "qa_engineer"
+    ],
+    "vetoEnabledAgents": [
+      "cybersecurity_engineer"
+    ],
+    "approvalThreshold": 1.0
+  },
+  "securityScan": {
+    "scanDirs": ["src", "public", "backend/app"],
+    "rootFiles": ["index.html", "vite.config.ts", "vercel.json"],
+    "requireCanonicalInIndexHtml": true
+  },
+  "qaCommands": {
+    "lint": "npm run lint",
+    "test": "npm test",
+    "build": "npm run build"
+  },
+  "paths": {
+    "memory": "./memory",
+    "plans": "./memory/plans",
+    "consensus": "./memory/consensus",
+    "tasks": "./memory/tasks",
+    "security": "./memory/security",
+    "qa": "./memory/qa",
+    "schemas": "./memory/schemas"
+  }
+}

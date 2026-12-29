@@ -1,0 +1,27 @@
+services:
+  factuve-api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: factuve-api
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      - FACTUVE_DB_MODE=sqlite
+      - FACTUVE_SQLITE_PATH=/app/data/factuve.db
+      - FACTUVE_STORAGE_PROVIDER=local
+      - FACTUVE_STORAGE_LOCAL_DIR=/app/storage_local
+      - FACTUVE_OCR_PROVIDER=auto
+      - FACTUVE_ALLOWED_ORIGINS=http://localhost:5173,http://localhost:4173
+      - FACTUVE_AUTH_REQUIRED=${FACTUVE_AUTH_REQUIRED:-false}
+      - FACTUVE_ACCESS_PIN=${FACTUVE_ACCESS_PIN:-}
+      - FACTUVE_SESSION_SECRET=${FACTUVE_SESSION_SECRET:-}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+    volumes:
+      - factuve_sqlite_data:/app/data
+      - factuve_receipts_data:/app/storage_local
+
+volumes:
+  factuve_sqlite_data:
+  factuve_receipts_data:

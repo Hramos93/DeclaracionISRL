@@ -1,0 +1,100 @@
+name: Project Quality & Security Gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Lint, Python Tax QA, Security Scan & Production Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: backend/pyproject.toml
+
+      - name: Install Frontend & Backend dependencies
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends tesseract-ocr
+          npm ci
+          python -m pip install --upgrade pip
+          python -m pip install "./backend[dev]"
+
+      - name: Run ESLint (--max-warnings 0)
+        run: npm run lint
+
+      - name: Run Harness & Venezuelan Fiscal QA Suite (node:test + pytest)
+        run: npm test
+
+      - name: Security static check (secrets across TS/React + Python FastAPI & unsafe external links)
+        run: |
+          node --input-type=module -e '
+            import fs from "node:fs";
+            import path from "node:path";
+            const walk = (dir, exts) => {
+              if (!fs.existsSync(dir)) return [];
+              const out = [];
+              for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+                const full = path.join(dir, ent.name);
+                if (ent.isDirectory()) out.push(...walk(full, exts));
+                else if (exts.includes(path.extname(ent.name))) out.push(full);
+              }
+              return out;
+            };
+            const files = [
+              "index.html",
+              "vercel.json",
+              ...walk("src", [".js", ".jsx", ".ts", ".tsx", ".css"]),
+              ...walk("backend/app", [".py"]),
+              ...walk("public", [".html", ".js", ".css"])
+            ].filter((f) => fs.existsSync(f));
+            const secretPatterns = [
+              /\bsb_secret_[A-Za-z0-9_-]{16,}/,
+              /\beyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}/,
+              /\b\d{8,11}:AA[A-Za-z0-9_-]{30,}\b/,
+              /\bEAA[A-Za-z0-9]{40,}\b/,
+              /\bsk-[A-Za-z0-9_-]{32,}\b/,
+              /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/
+            ];
+            for (const file of files) {
+              const txt = fs.readFileSync(file, "utf-8");
+              for (const pat of secretPatterns) {
+                if (pat.test(txt)) {
+                  console.error(`Secret pattern matched in ${file}: ${pat}`);
+                  process.exit(1);
+                }
+              }
+              if (file.endsWith(".html") || file.endsWith(".jsx") || file.endsWith(".tsx")) {
+                const blanks = txt.match(/<a\b[^>]*\btarget=["\x27]_blank["\x27][^>]*>/gi) || [];
+                for (const tag of blanks) {
+                  if (!/\brel=["\x27][^"\x27]*\bnoopener\b/i.test(tag)) {
+                    console.error(`Missing rel="noopener" on target="_blank" in ${file}: ${tag}`);
+                    process.exit(1);
+                  }
+                }
+              }
+            }
+            console.log(`Security static check passed across ${files.length} files.`);
+          '
+
+      - name: Build production bundle
+        run: npm run build

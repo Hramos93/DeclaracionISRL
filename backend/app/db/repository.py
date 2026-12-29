@@ -1,0 +1,901 @@
+from __future__ import annotations
+
+from datetime import date
+from decimal import Decimal
+import json
+from pathlib import Path
+import sqlite3
+import time
+from typing import Any, Optional
+import uuid
+
+from app.db.turso_client import TursoHttpConnection
+
+from app.schemas.factura import (
+    EstadoFactura,
+    FacturaExtraida,
+    FacturaGuardada,
+    FacturaItemExtraido,
+    RubroGasto,
+    TasaBcvRecord,
+    TipoAlicuotaItem,
+    TipoDocumentoFiscal,
+    quantize_money,
+    verify_rif_modulo11,
+)
+
+SQL_INIT_PATH = Path(__file__).resolve().parents[2] / "db" / "001_init_sqlite.sql"
+
+
+class DuplicateInvoiceError(ValueError):
+    """Error cuando ya existe una factura con el mismo (owner_id, rif_emisor, numero_factura)."""
+
+
+class InvoiceNotFoundError(LookupError):
+    """Factura no encontrada para el propietario actual."""
+
+
+class FactuVERepository:
+    """
+    Repositorio SQLite Zero-Setup con compatibilidad directa de esquema hacia Turso (LibSQL)
+    y Supabase/Neon Cloud mediante DATABASE_URL.
+    """
+
+    def __init__(
+        self,
+        sqlite_path: Path | str = ":memory:",
+        database_url: Optional[str] = None,
+    ) -> None:
+        self.database_url = (
+            database_url
+            if database_url and database_url.startswith("libsql://")
+            else None
+        )
+        self.is_memory = self.database_url is None and str(sqlite_path) == ":memory:"
+        self.sqlite_path = str(sqlite_path)
+        if not self.is_memory and self.database_url is None:
+            Path(sqlite_path).parent.mkdir(parents=True, exist_ok=True)
+        self._shared_conn: Optional[Any] = None
+        if self.is_memory:
+            self._shared_conn = self._create_connection()
+        self.initialize_schema()
+
+    def _create_connection(self) -> Any:
+        if self.database_url:
+            return TursoHttpConnection(self.database_url)
+        conn = sqlite3.connect(self.sqlite_path, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys = ON;")
+        if not self.is_memory:
+            conn.execute("PRAGMA journal_mode = WAL;")
+        return conn
+
+    def _connect(self) -> sqlite3.Connection:
+        if self._shared_conn is not None:
+            return self._shared_conn
+        return self._create_connection()
+
+    def _close_if_ephemeral(self, conn: sqlite3.Connection) -> None:
+        if self._shared_conn is None:
+            conn.close()
+
+    def initialize_schema(self) -> None:
+        ddl = SQL_INIT_PATH.read_text(encoding="utf-8")
+        conn = self._connect()
+        try:
+            self._migrate_legacy_facturas_schema_if_needed(conn, ddl)
+            conn.executescript(ddl)
+            conn.execute("PRAGMA foreign_keys = ON;")
+            # Limpia semillas antiguas de demostración (< 100 Bs.) que no estén referenciadas por facturas
+            conn.execute(
+                """
+                DELETE FROM tasas_bcv
+                WHERE fuente = 'BCV Oficial'
+                  AND usd_bs < 100
+                  AND fecha_valor NOT IN (SELECT DISTINCT fecha_tasa_bcv FROM facturas)
+                """
+            )
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO documentos_normativos
+                    (id, codigo, tipo, titulo, fecha_publicacion, vigente, ruta_markdown, resumen_reglas)
+                VALUES
+                    (?, 'SNAT/2011/00071', 'providencia', 'Normas Generales de Emisión de Facturas y Otros Documentos', '2011-11-08', 1,
+                     'docs/fiscal-ve/providencias-seniat/normativa-facturacion-y-qr.md', '{"requiere_rif": true, "requiere_control_o_serial": true}'),
+                    (?, 'SNAT/2026/00093', 'providencia', 'Lineamientos de Facturación Digital y Verificación QR', '2026-03-15', 1,
+                     'docs/fiscal-ve/providencias-seniat/normativa-facturacion-y-qr.md', '{"soporta_qr": true}'),
+                    (?, 'REGLAS-FACTUVE-V1', 'regla_interna', 'Reglas de Cuadre Aritmético IVA ±0.05 Bs.', '2026-12-01', 1,
+                     'docs/fiscal-ve/reglas-validacion.md', '{"tolerancia_bs": 0.05}')
+                """,
+                (str(uuid.uuid4()), str(uuid.uuid4()), str(uuid.uuid4())),
+            )
+            conn.commit()
+        finally:
+            self._close_if_ephemeral(conn)
+
+    @staticmethod
+    def _migrate_legacy_facturas_schema_if_needed(
+        conn: sqlite3.Connection, ddl: str
+    ) -> None:
+        row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='facturas'"
+        ).fetchone()
+        if row is None or not row["sql"]:
+            return
+        table_sql = str(row["sql"])
+        if "nota_credito" in table_sql and "numero_factura_afectada" in table_sql:
+            return
+
+        conn.execute("PRAGMA foreign_keys = OFF;")
+        conn.execute("ALTER TABLE facturas RENAME TO facturas_legacy_v1;")
+        conn.executescript(ddl)
+        conn.execute(
+            """
+            INSERT INTO facturas (
+                id, owner_id, categoria_id, rif_emisor, razon_social_emisor,
+                numero_factura, numero_factura_afectada, numero_control, serial_maquina_fiscal,
+                tipo_documento, fecha_emision, monto_exento, base_imponible_16, iva_16,
+                base_imponible_8, iva_8, iva_deducible_bs, total_bs,
+                base_igtf_bs, igtf_3_bs, fecha_tasa_bcv, tasa_bcv_aplicada,
+                total_usd_bcv, iva_deducible_usd_bcv, comprobante_storage_key,
+                comprobante_mime_type, comprobante_sha256, qr_payload_json,
+                estado, diferencia_cuadre_bs, confianza_ocr, motivos_revision,
+                created_at, updated_at
+            )
+            SELECT
+                id, owner_id, categoria_id, rif_emisor, razon_social_emisor,
+                numero_factura, NULL, numero_control, serial_maquina_fiscal,
+                tipo_documento, fecha_emision, monto_exento, base_imponible_16, iva_16,
+                base_imponible_8, iva_8, iva_deducible_bs, total_bs,
+                base_igtf_bs, igtf_3_bs, fecha_tasa_bcv, tasa_bcv_aplicada,
+                total_usd_bcv, iva_deducible_usd_bcv, comprobante_storage_key,
+                comprobante_mime_type, comprobante_sha256, qr_payload_json,
+                estado, diferencia_cuadre_bs, confianza_ocr, motivos_revision,
+                created_at, updated_at
+            FROM facturas_legacy_v1;
+            """
+        )
+        conn.execute("DROP TABLE facturas_legacy_v1;")
+        conn.execute("PRAGMA foreign_keys = ON;")
+        conn.commit()
+
+    # ------------------------------------------------------------------
+    # Staged Uploads Metadata (SWE-01: Persistente en SQLite, cero RAM volátil)
+    # ------------------------------------------------------------------
+    def save_staged_meta(
+        self, *, token: str, owner_id: str, mime_type: str, sha256: str
+    ) -> None:
+        conn = self._connect()
+        try:
+            conn.execute(
+                "DELETE FROM staged_uploads WHERE created_at < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-2 hours')"
+            )
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO staged_uploads (token, owner_id, mime_type, sha256)
+                VALUES (?, ?, ?, ?)
+                """,
+                (token, owner_id, mime_type, sha256),
+            )
+            conn.commit()
+        finally:
+            self._close_if_ephemeral(conn)
+
+    def get_staged_meta(self, token: str) -> Optional[tuple[str, str]]:
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT mime_type, sha256 FROM staged_uploads WHERE token = ?",
+                (token,),
+            ).fetchone()
+            return (str(row["mime_type"]), str(row["sha256"])) if row else None
+        finally:
+            self._close_if_ephemeral(conn)
+
+    def delete_staged_meta(self, token: str) -> None:
+        conn = self._connect()
+        try:
+            conn.execute("DELETE FROM staged_uploads WHERE token = ?", (token,))
+            conn.commit()
+        finally:
+            self._close_if_ephemeral(conn)
+
+    # ------------------------------------------------------------------
+    # Rate Limiting Persistente (SEC-02: solo SHA-256 de IP, jamás IP en claro)
+    # ------------------------------------------------------------------
+    def check_and_increment_rate_limit(
+        self,
+        *,
+        ip_sha256: str,
+        bucket: str,
+        max_hits: int,
+        window_seconds: int = 60,
+    ) -> bool:
+        now_window = int(time.time()) // max(window_seconds, 1)
+        conn = self._connect()
+        try:
+            conn.execute(
+                "DELETE FROM api_rate_limits WHERE window_epoch < ?",
+                (now_window - 2,),
+            )
+            row = conn.execute(
+                """
+                SELECT hits FROM api_rate_limits
+                WHERE ip_sha256 = ? AND bucket = ? AND window_epoch = ?
+                """,
+                (ip_sha256, bucket, now_window),
+            ).fetchone()
+            current_hits = int(row["hits"]) if row else 0
+            if current_hits >= max_hits:
+                conn.commit()
+                return False
+            conn.execute(
+                """
+                INSERT INTO api_rate_limits (ip_sha256, bucket, window_epoch, hits)
+                VALUES (?, ?, ?, 1)
+                ON CONFLICT(ip_sha256, bucket, window_epoch) DO UPDATE SET
+                    hits = api_rate_limits.hits + 1
+                """,
+                (ip_sha256, bucket, now_window),
+            )
+            conn.commit()
+            return True
+        finally:
+            self._close_if_ephemeral(conn)
+
+    # ------------------------------------------------------------------
+    # Tasas BCV
+    # ------------------------------------------------------------------
+    def upsert_tasa_bcv(self, tasa: TasaBcvRecord) -> TasaBcvRecord:
+        conn = self._connect()
+        try:
+            conn.execute(
+                """
+                INSERT INTO tasas_bcv (fecha_valor, usd_bs, eur_bs, fuente)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(fecha_valor) DO UPDATE SET
+                    usd_bs = excluded.usd_bs,
+                    eur_bs = excluded.eur_bs,
+                    fuente = excluded.fuente
+                """,
+                (
+                    tasa.fecha_valor.isoformat(),
+                    str(tasa.usd_bs),
+                    str(tasa.eur_bs) if tasa.eur_bs is not None else None,
+                    tasa.fuente,
+                ),
+            )
+            conn.commit()
+            return tasa
+        finally:
+            self._close_if_ephemeral(conn)
+
+    def bulk_upsert_tasas_bcv(self, tasas: list[TasaBcvRecord]) -> int:
+        if not tasas:
+            return 0
+        conn = self._connect()
+        try:
+            conn.executemany(
+                """
+                INSERT INTO tasas_bcv (fecha_valor, usd_bs, eur_bs, fuente)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(fecha_valor) DO UPDATE SET
+                    usd_bs = excluded.usd_bs,
+                    eur_bs = COALESCE(excluded.eur_bs, tasas_bcv.eur_bs),
+                    fuente = excluded.fuente
+                """,
+                [
+                    (
+                        t.fecha_valor.isoformat(),
+                        str(t.usd_bs),
+                        str(t.eur_bs) if t.eur_bs is not None else None,
+                        t.fuente,
+                    )
+                    for t in tasas
+                ],
+            )
+            conn.commit()
+            return len(tasas)
+        finally:
+            self._close_if_ephemeral(conn)
+
+    def get_exact_tasa_bcv(self, target_date: date) -> Optional[TasaBcvRecord]:
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                """
+                SELECT fecha_valor, usd_bs, eur_bs, fuente
+                FROM tasas_bcv
+                WHERE fecha_valor = ?
+                  AND NOT (fuente = 'BCV Oficial' AND usd_bs < 100)
+                LIMIT 1
+                """,
+                (target_date.isoformat(),),
+            ).fetchone()
+            return self._row_to_tasa(row) if row else None
+        finally:
+            self._close_if_ephemeral(conn)
+
+    def get_next_business_day_tasa_bcv(
+        self, target_date: date, max_days_ahead: int = 5
+    ) -> Optional[TasaBcvRecord]:
+        from datetime import timedelta
+
+        upper = (target_date + timedelta(days=max_days_ahead)).isoformat()
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                """
+                SELECT fecha_valor, usd_bs, eur_bs, fuente
+                FROM tasas_bcv
+                WHERE fecha_valor > ?
+                  AND fecha_valor <= ?
+                  AND NOT (fuente = 'BCV Oficial' AND usd_bs < 100)
+                ORDER BY fecha_valor ASC
+                LIMIT 1
+                """,
+                (target_date.isoformat(), upper),
+            ).fetchone()
+            return self._row_to_tasa(row) if row else None
+        finally:
+            self._close_if_ephemeral(conn)
+
+    def get_previous_tasa_bcv(self, target_date: date) -> Optional[TasaBcvRecord]:
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                """
+                SELECT fecha_valor, usd_bs, eur_bs, fuente
+                FROM tasas_bcv
+                WHERE fecha_valor <= ?
+                  AND NOT (fuente = 'BCV Oficial' AND usd_bs < 100)
+                ORDER BY fecha_valor DESC
+                LIMIT 1
+                """,
+                (target_date.isoformat(),),
+            ).fetchone()
+            return self._row_to_tasa(row) if row else None
+        finally:
+            self._close_if_ephemeral(conn)
+
+    def resolve_tasa_bcv(self, fecha_emision: date) -> TasaBcvRecord:
+        exact = self.get_exact_tasa_bcv(fecha_emision)
+        if exact is not None:
+            return exact
+
+        next_bday = self.get_next_business_day_tasa_bcv(fecha_emision, max_days_ahead=5)
+        if next_bday is not None:
+            return next_bday
+
+        prev = self.get_previous_tasa_bcv(fecha_emision)
+        if prev is not None:
+            return prev
+
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                """
+                SELECT fecha_valor, usd_bs, eur_bs, fuente
+                FROM tasas_bcv
+                ORDER BY fecha_valor DESC
+                LIMIT 1
+                """
+            ).fetchone()
+            if row is not None:
+                return self._row_to_tasa(row)
+        finally:
+            self._close_if_ephemeral(conn)
+
+        # Fallback seguro solo si aún no se ha sincronizado ninguna tasa en una BD recién creada
+        return self.upsert_tasa_bcv(
+            TasaBcvRecord(
+                fecha_valor=fecha_emision,
+                usd_bs=Decimal("1.000000"),
+                fuente="BCV Oficial",
+            )
+        )
+
+    def reanchor_legacy_seed_invoices(self) -> int:
+        """
+        Actualiza automáticamente facturas que habían quedado vinculadas a tasas semilla antiguas (< 100 Bs.)
+        en cuanto se descargan las tasas oficiales reales del BCV.
+        """
+        conn = self._connect()
+        updated = 0
+        try:
+            rows = conn.execute(
+                "SELECT id, fecha_emision, total_bs, iva_deducible_bs, tasa_bcv_aplicada FROM facturas WHERE tasa_bcv_aplicada < 100"
+            ).fetchall()
+            for r in rows:
+                f_date = date.fromisoformat(r["fecha_emision"])
+                resolved = (
+                    self.get_exact_tasa_bcv(f_date)
+                    or self.get_next_business_day_tasa_bcv(f_date, max_days_ahead=5)
+                    or self.get_previous_tasa_bcv(f_date)
+                )
+                if resolved is None or resolved.usd_bs < Decimal("100"):
+                    continue
+                old_fk = conn.execute(
+                    "SELECT fecha_tasa_bcv FROM facturas WHERE id = ?", (r["id"],)
+                ).fetchone()["fecha_tasa_bcv"]
+                tot_usd = quantize_money(Decimal(str(r["total_bs"])) / resolved.usd_bs)
+                iva_usd = quantize_money(Decimal(str(r["iva_deducible_bs"])) / resolved.usd_bs)
+                conn.execute(
+                    """
+                    UPDATE facturas
+                    SET fecha_tasa_bcv = ?, tasa_bcv_aplicada = ?, total_usd_bcv = ?, iva_deducible_usd_bcv = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        resolved.fecha_valor.isoformat(),
+                        str(resolved.usd_bs.quantize(Decimal("0.000001"))),
+                        str(tot_usd),
+                        str(iva_usd),
+                        r["id"],
+                    ),
+                )
+                conn.execute(
+                    """
+                    DELETE FROM tasas_bcv
+                    WHERE fecha_valor = ?
+                      AND fuente = 'BCV Oficial'
+                      AND usd_bs < 100
+                      AND fecha_valor NOT IN (SELECT DISTINCT fecha_tasa_bcv FROM facturas)
+                    """,
+                    (old_fk,),
+                )
+                updated += 1
+            if updated:
+                conn.commit()
+            return updated
+        finally:
+            self._close_if_ephemeral(conn)
+
+    @staticmethod
+    def _row_to_tasa(row: sqlite3.Row) -> TasaBcvRecord:
+        return TasaBcvRecord(
+            fecha_valor=date.fromisoformat(row["fecha_valor"]),
+            usd_bs=Decimal(str(row["usd_bs"])),
+            eur_bs=Decimal(str(row["eur_bs"])) if row["eur_bs"] is not None else None,
+            fuente=row["fuente"],
+        )
+
+    def list_tasas_bcv(self, limit: int = 30) -> list[TasaBcvRecord]:
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT fecha_valor, usd_bs, eur_bs, fuente FROM tasas_bcv ORDER BY fecha_valor DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            return [
+                TasaBcvRecord(
+                    fecha_valor=date.fromisoformat(r["fecha_valor"]),
+                    usd_bs=Decimal(str(r["usd_bs"])),
+                    eur_bs=Decimal(str(r["eur_bs"])) if r["eur_bs"] is not None else None,
+                    fuente=r["fuente"],
+                )
+                for r in rows
+            ]
+        finally:
+            self._close_if_ephemeral(conn)
+
+    # ------------------------------------------------------------------
+    # Facturas
+    # ------------------------------------------------------------------
+    def exists_duplicate(
+        self,
+        owner_id: str,
+        rif_emisor: str,
+        numero_factura: str,
+        exclude_id: Optional[str] = None,
+    ) -> bool:
+        conn = self._connect()
+        try:
+            if exclude_id:
+                row = conn.execute(
+                    """
+                    SELECT 1 FROM facturas
+                    WHERE owner_id = ? AND rif_emisor = ? AND numero_factura = ? AND id <> ?
+                    LIMIT 1
+                    """,
+                    (owner_id, rif_emisor, numero_factura, exclude_id),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    """
+                    SELECT 1 FROM facturas
+                    WHERE owner_id = ? AND rif_emisor = ? AND numero_factura = ?
+                    LIMIT 1
+                    """,
+                    (owner_id, rif_emisor, numero_factura),
+                ).fetchone()
+            return row is not None
+        finally:
+            self._close_if_ephemeral(conn)
+
+    def create_factura(
+        self,
+        *,
+        owner_id: str,
+        factura: FacturaExtraida,
+        tasa_bcv: TasaBcvRecord,
+        storage_key: str,
+        mime_type: str,
+        sha256: str,
+    ) -> FacturaGuardada:
+        if self.exists_duplicate(owner_id, factura.rif_emisor, factura.numero_factura):
+            raise DuplicateInvoiceError(
+                f"Factura duplicada: ya existe el comprobante {factura.numero_factura} del emisor {factura.rif_emisor}."
+            )
+
+        factura_id = str(uuid.uuid4())
+        iva_deducible_bs = factura.iva_deducible_total_bs
+        total_usd = quantize_money(factura.total_bs / tasa_bcv.usd_bs)
+        iva_usd = quantize_money(iva_deducible_bs / tasa_bcv.usd_bs)
+
+        conn = self._connect()
+        try:
+            cat_row = conn.execute(
+                "SELECT id FROM categorias WHERE slug = ?",
+                (factura.categoria_slug.value,),
+            ).fetchone()
+            if cat_row is None:
+                raise ValueError(f"Categoría inválida: {factura.categoria_slug}")
+            categoria_id = int(cat_row["id"])
+
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO facturas (
+                        id, owner_id, categoria_id, rif_emisor, razon_social_emisor,
+                        numero_factura, numero_factura_afectada, numero_control,
+                        serial_maquina_fiscal, tipo_documento,
+                        fecha_emision, monto_exento, base_imponible_16, iva_16,
+                        base_imponible_8, iva_8, iva_deducible_bs, total_bs,
+                        base_igtf_bs, igtf_3_bs, fecha_tasa_bcv, tasa_bcv_aplicada,
+                        total_usd_bcv, iva_deducible_usd_bcv, comprobante_storage_key,
+                        comprobante_mime_type, comprobante_sha256, qr_payload_json,
+                        estado, diferencia_cuadre_bs, confianza_ocr, motivos_revision
+                    ) VALUES (
+                        ?, ?, ?, ?, ?,
+                        ?, ?, ?,
+                        ?, ?,
+                        ?, ?, ?, ?,
+                        ?, ?, ?, ?,
+                        ?, ?, ?, ?,
+                        ?, ?, ?,
+                        ?, ?, ?,
+                        ?, ?, ?, ?
+                    )
+                    """,
+                    (
+                        factura_id,
+                        owner_id,
+                        categoria_id,
+                        factura.rif_emisor,
+                        factura.razon_social_emisor,
+                        factura.numero_factura,
+                        factura.numero_factura_afectada,
+                        factura.numero_control,
+                        factura.serial_maquina_fiscal,
+                        factura.tipo_documento.value,
+                        factura.fecha_emision.isoformat(),
+                        str(quantize_money(factura.monto_exento)),
+                        str(quantize_money(factura.base_imponible_16)),
+                        str(quantize_money(factura.iva_16)),
+                        str(quantize_money(factura.base_imponible_8)),
+                        str(quantize_money(factura.iva_8)),
+                        str(quantize_money(iva_deducible_bs)),
+                        str(quantize_money(factura.total_bs)),
+                        str(quantize_money(factura.base_igtf_bs)),
+                        str(quantize_money(factura.igtf_3_bs)),
+                        tasa_bcv.fecha_valor.isoformat(),
+                        str(tasa_bcv.usd_bs.quantize(Decimal("0.000001"))),
+                        str(quantize_money(total_usd)),
+                        str(quantize_money(iva_usd)),
+                        storage_key,
+                        mime_type,
+                        sha256,
+                        factura.qr_fiscal.model_dump_json() if factura.qr_fiscal else None,
+                        factura.estado.value,
+                        str(quantize_money(factura.diferencia_cuadre_bs)),
+                        str(quantize_money(factura.confianza_ocr)),
+                        json.dumps(factura.motivos_revision, ensure_ascii=False),
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                if "uq_factura_emisor_numero" in str(exc) or "UNIQUE constraint failed" in str(exc):
+                    raise DuplicateInvoiceError(
+                        f"Factura duplicada: {factura.rif_emisor} Nro. {factura.numero_factura}."
+                    ) from exc
+                raise
+
+            self._replace_items(conn, factura_id, factura.items)
+            conn.commit()
+        finally:
+            self._close_if_ephemeral(conn)
+
+        return self.get_factura(owner_id, factura_id)
+
+    def update_factura(
+        self,
+        *,
+        owner_id: str,
+        factura_id: str,
+        factura: FacturaExtraida,
+        tasa_bcv: TasaBcvRecord,
+        new_storage_key: Optional[str] = None,
+    ) -> FacturaGuardada:
+        existing = self.get_factura(owner_id, factura_id)
+        if self.exists_duplicate(
+            owner_id, factura.rif_emisor, factura.numero_factura, exclude_id=factura_id
+        ):
+            raise DuplicateInvoiceError(
+                f"Factura duplicada: ya existe otro registro para {factura.rif_emisor} Nro. {factura.numero_factura}."
+            )
+
+        iva_deducible_bs = factura.iva_deducible_total_bs
+        total_usd = quantize_money(factura.total_bs / tasa_bcv.usd_bs)
+        iva_usd = quantize_money(iva_deducible_bs / tasa_bcv.usd_bs)
+        final_key = new_storage_key or existing.comprobante_storage_key
+
+        conn = self._connect()
+        try:
+            cat_row = conn.execute(
+                "SELECT id FROM categorias WHERE slug = ?",
+                (factura.categoria_slug.value,),
+            ).fetchone()
+            categoria_id = int(cat_row["id"])
+
+            conn.execute(
+                """
+                UPDATE facturas SET
+                    categoria_id = ?,
+                    rif_emisor = ?,
+                    razon_social_emisor = ?,
+                    numero_factura = ?,
+                    numero_factura_afectada = ?,
+                    numero_control = ?,
+                    serial_maquina_fiscal = ?,
+                    tipo_documento = ?,
+                    fecha_emision = ?,
+                    monto_exento = ?,
+                    base_imponible_16 = ?,
+                    iva_16 = ?,
+                    base_imponible_8 = ?,
+                    iva_8 = ?,
+                    iva_deducible_bs = ?,
+                    total_bs = ?,
+                    base_igtf_bs = ?,
+                    igtf_3_bs = ?,
+                    fecha_tasa_bcv = ?,
+                    tasa_bcv_aplicada = ?,
+                    total_usd_bcv = ?,
+                    iva_deducible_usd_bcv = ?,
+                    comprobante_storage_key = ?,
+                    estado = ?,
+                    diferencia_cuadre_bs = ?,
+                    motivos_revision = ?,
+                    updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                WHERE id = ? AND owner_id = ?
+                """,
+                (
+                    categoria_id,
+                    factura.rif_emisor,
+                    factura.razon_social_emisor,
+                    factura.numero_factura,
+                    factura.numero_factura_afectada,
+                    factura.numero_control,
+                    factura.serial_maquina_fiscal,
+                    factura.tipo_documento.value,
+                    factura.fecha_emision.isoformat(),
+                    str(quantize_money(factura.monto_exento)),
+                    str(quantize_money(factura.base_imponible_16)),
+                    str(quantize_money(factura.iva_16)),
+                    str(quantize_money(factura.base_imponible_8)),
+                    str(quantize_money(factura.iva_8)),
+                    str(quantize_money(iva_deducible_bs)),
+                    str(quantize_money(factura.total_bs)),
+                    str(quantize_money(factura.base_igtf_bs)),
+                    str(quantize_money(factura.igtf_3_bs)),
+                    tasa_bcv.fecha_valor.isoformat(),
+                    str(tasa_bcv.usd_bs.quantize(Decimal("0.000001"))),
+                    str(quantize_money(total_usd)),
+                    str(quantize_money(iva_usd)),
+                    final_key,
+                    factura.estado.value,
+                    str(quantize_money(factura.diferencia_cuadre_bs)),
+                    json.dumps(factura.motivos_revision, ensure_ascii=False),
+                    factura_id,
+                    owner_id,
+                ),
+            )
+            self._replace_items(conn, factura_id, factura.items)
+            conn.commit()
+        finally:
+            self._close_if_ephemeral(conn)
+
+        return self.get_factura(owner_id, factura_id)
+
+    def _replace_items(
+        self, conn: sqlite3.Connection, factura_id: str, items: list[FacturaItemExtraido]
+    ) -> None:
+        conn.execute("DELETE FROM factura_items WHERE factura_id = ?", (factura_id,))
+        for idx, item in enumerate(items, start=1):
+            cat_id: Optional[int] = None
+            if item.rubro_sugerido:
+                r = conn.execute(
+                    "SELECT id FROM categorias WHERE slug = ?", (item.rubro_sugerido.value,)
+                ).fetchone()
+                if r:
+                    cat_id = int(r["id"])
+            conn.execute(
+                """
+                INSERT INTO factura_items (
+                    id, factura_id, orden, descripcion, cantidad,
+                    precio_unitario_bs, subtotal_bs, tipo_alicuota, categoria_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(uuid.uuid4()),
+                    factura_id,
+                    idx,
+                    item.descripcion,
+                    str(item.cantidad.quantize(Decimal("0.001"))),
+                    str(quantize_money(item.precio_unitario_bs)),
+                    str(quantize_money(item.subtotal_bs)),
+                    item.tipo_alicuota.value,
+                    cat_id,
+                ),
+            )
+
+    def get_factura(self, owner_id: str, factura_id: str) -> FacturaGuardada:
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                """
+                SELECT f.*, c.slug AS categoria_slug
+                FROM facturas f
+                JOIN categorias c ON c.id = f.categoria_id
+                WHERE f.id = ? AND f.owner_id = ?
+                """,
+                (factura_id, owner_id),
+            ).fetchone()
+            if row is None:
+                raise InvoiceNotFoundError(f"Factura {factura_id} no encontrada.")
+            items = self._load_items(conn, factura_id)
+            return self._row_to_factura(row, items)
+        finally:
+            self._close_if_ephemeral(conn)
+
+    def delete_factura(self, owner_id: str, factura_id: str) -> str:
+        existing = self.get_factura(owner_id, factura_id)
+        conn = self._connect()
+        try:
+            conn.execute(
+                "DELETE FROM facturas WHERE id = ? AND owner_id = ?",
+                (factura_id, owner_id),
+            )
+            conn.commit()
+            return existing.comprobante_storage_key
+        finally:
+            self._close_if_ephemeral(conn)
+
+    def list_facturas(
+        self,
+        *,
+        owner_id: str,
+        anio: Optional[int] = None,
+        mes: Optional[int] = None,
+        categoria: Optional[RubroGasto] = None,
+        estado: Optional[EstadoFactura] = None,
+    ) -> list[FacturaGuardada]:
+        clauses = ["f.owner_id = ?"]
+        params: list[Any] = [owner_id]
+
+        if anio is not None and mes is not None:
+            prefix = f"{anio:04d}-{mes:02d}-%"
+            clauses.append("f.fecha_emision LIKE ?")
+            params.append(prefix)
+        elif anio is not None:
+            clauses.append("f.fecha_emision LIKE ?")
+            params.append(f"{anio:04d}-%")
+
+        if categoria is not None:
+            clauses.append("c.slug = ?")
+            params.append(categoria.value)
+
+        if estado is not None:
+            clauses.append("f.estado = ?")
+            params.append(estado.value)
+
+        where_sql = " AND ".join(clauses)
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                f"""
+                SELECT f.*, c.slug AS categoria_slug
+                FROM facturas f
+                JOIN categorias c ON c.id = f.categoria_id
+                WHERE {where_sql}
+                ORDER BY f.fecha_emision DESC, f.created_at DESC
+                """,
+                params,
+            ).fetchall()
+            return [self._row_to_factura(r, self._load_items(conn, r["id"])) for r in rows]
+        finally:
+            self._close_if_ephemeral(conn)
+
+    def _load_items(
+        self, conn: sqlite3.Connection, factura_id: str
+    ) -> list[FacturaItemExtraido]:
+        rows = conn.execute(
+            """
+            SELECT fi.*, c.slug AS rubro_slug
+            FROM factura_items fi
+            LEFT JOIN categorias c ON c.id = fi.categoria_id
+            WHERE fi.factura_id = ?
+            ORDER BY fi.orden ASC
+            """,
+            (factura_id,),
+        ).fetchall()
+        return [
+            FacturaItemExtraido(
+                descripcion=r["descripcion"],
+                cantidad=Decimal(str(r["cantidad"])).quantize(Decimal("0.001")),
+                precio_unitario_bs=quantize_money(Decimal(str(r["precio_unitario_bs"]))),
+                subtotal_bs=quantize_money(Decimal(str(r["subtotal_bs"]))),
+                tipo_alicuota=TipoAlicuotaItem(r["tipo_alicuota"]),
+                rubro_sugerido=RubroGasto(r["rubro_slug"]) if r["rubro_slug"] else None,
+            )
+            for r in rows
+        ]
+
+    @staticmethod
+    def _row_to_factura(
+        row: sqlite3.Row, items: list[FacturaItemExtraido]
+    ) -> FacturaGuardada:
+        ok_m11, expected_m11 = verify_rif_modulo11(row["rif_emisor"])
+        adv_m11 = (
+            None
+            if ok_m11 or expected_m11 is None
+            else f"Aviso SENIAT Módulo 11: para {row['rif_emisor'][:10]} el dígito verificador habitual es -{expected_m11}. Verifica contra la imagen."
+        )
+        return FacturaGuardada(
+            id=row["id"],
+            rif_emisor=row["rif_emisor"],
+            razon_social_emisor=row["razon_social_emisor"],
+            numero_factura=row["numero_factura"],
+            numero_factura_afectada=(
+                row["numero_factura_afectada"]
+                if "numero_factura_afectada" in row.keys()
+                else None
+            ),
+            numero_control=row["numero_control"],
+            serial_maquina_fiscal=row["serial_maquina_fiscal"],
+            tipo_documento=TipoDocumentoFiscal(row["tipo_documento"]),
+            fecha_emision=date.fromisoformat(row["fecha_emision"]),
+            categoria_slug=RubroGasto(row["categoria_slug"]),
+            monto_exento=quantize_money(Decimal(str(row["monto_exento"]))),
+            base_imponible_16=quantize_money(Decimal(str(row["base_imponible_16"]))),
+            iva_16=quantize_money(Decimal(str(row["iva_16"]))),
+            base_imponible_8=quantize_money(Decimal(str(row["base_imponible_8"]))),
+            iva_8=quantize_money(Decimal(str(row["iva_8"]))),
+            iva_deducible_bs=quantize_money(Decimal(str(row["iva_deducible_bs"]))),
+            total_bs=quantize_money(Decimal(str(row["total_bs"]))),
+            base_igtf_bs=quantize_money(Decimal(str(row["base_igtf_bs"]))),
+            igtf_3_bs=quantize_money(Decimal(str(row["igtf_3_bs"]))),
+            fecha_tasa_bcv=date.fromisoformat(row["fecha_tasa_bcv"]),
+            tasa_bcv_aplicada=Decimal(str(row["tasa_bcv_aplicada"])).quantize(
+                Decimal("0.000001")
+            ),
+            total_usd_bcv=quantize_money(Decimal(str(row["total_usd_bcv"]))),
+            iva_deducible_usd_bcv=quantize_money(Decimal(str(row["iva_deducible_usd_bcv"]))),
+            comprobante_storage_key=row["comprobante_storage_key"],
+            comprobante_mime_type=row["comprobante_mime_type"],
+            estado=EstadoFactura(row["estado"]),
+            diferencia_cuadre_bs=quantize_money(Decimal(str(row["diferencia_cuadre_bs"]))),
+            motivos_revision=json.loads(row["motivos_revision"] or "[]"),
+            advertencia_rif_modulo11=adv_m11,
+            items=items,
+        )

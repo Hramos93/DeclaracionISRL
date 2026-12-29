@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: factuve-api
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    plan: starter
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: FACTUVE_OCR_PROVIDER
+        value: auto
+      - key: FACTUVE_AUTH_REQUIRED
+        value: "true"
+      - key: FACTUVE_COOKIE_SECURE
+        value: "true"
+      - key: FACTUVE_SESSION_SECRET
+        generateValue: true
+      - key: FACTUVE_ACCESS_PIN
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: FACTUVE_ALLOWED_ORIGINS
+        sync: false

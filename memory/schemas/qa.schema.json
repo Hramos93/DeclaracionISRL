@@ -1,0 +1,30 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "QAReport",
+  "type": "object",
+  "required": ["reportId", "timestamp", "summary", "testsRan", "passed", "failed", "status"],
+  "properties": {
+    "reportId": { "type": "string" },
+    "timestamp": { "type": "string" },
+    "summary": { "type": "string" },
+    "testsRan": { "type": "integer" },
+    "passed": { "type": "integer" },
+    "failed": { "type": "integer" },
+    "status": {
+      "type": "string",
+      "enum": ["PASSED", "FAILED", "WARNING"]
+    },
+    "details": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["testName", "result"],
+        "properties": {
+          "testName": { "type": "string" },
+          "result": { "type": "string", "enum": ["PASS", "FAIL", "SKIP"] },
+          "error": { "type": "string" }
+        }
+      }
+    }
+  }
+}

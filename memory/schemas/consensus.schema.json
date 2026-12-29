@@ -1,0 +1,88 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "MultiAgentConsensus",
+  "type": "object",
+  "required": [
+    "id",
+    "createdAt",
+    "topic",
+    "securityStatus",
+    "finalVerdict",
+    "agentEvaluations"
+  ],
+  "properties": {
+    "id": { "type": "string" },
+    "planId": { "type": ["string", "null"] },
+    "createdAt": { "type": "string" },
+    "topic": { "type": "string" },
+    "securityStatus": {
+      "type": "string",
+      "enum": ["PASSED", "BLOCKED_BY_VETO", "NEEDS_MITIGATION"]
+    },
+    "finalVerdict": {
+      "type": "string",
+      "enum": ["APPROVED", "REJECTED", "PENDING_CHANGES"]
+    },
+    "agentEvaluations": {
+      "type": "object",
+      "required": [
+        "cybersecurity_engineer",
+        "software_engineer",
+        "business_domain_specialist",
+        "ux_customer_experience",
+        "qa_engineer"
+      ],
+      "properties": {
+        "cybersecurity_engineer": {
+          "type": "object",
+          "required": ["verdict", "securityRating"],
+          "properties": {
+            "verdict": { "type": "string", "enum": ["APPROVE", "VETO", "CONDITIONAL"] },
+            "notes": { "type": "string" },
+            "comments": { "type": "string" },
+            "securityRating": {
+              "type": "string",
+              "enum": ["CRITICAL", "HIGH", "MEDIUM", "LOW", "SECURE"]
+            }
+          }
+        },
+        "software_engineer": {
+          "type": "object",
+          "required": ["verdict"],
+          "properties": {
+            "verdict": { "type": "string", "enum": ["APPROVE", "REJECT", "CONDITIONAL"] },
+            "notes": { "type": "string" },
+            "comments": { "type": "string" }
+          }
+        },
+        "business_domain_specialist": {
+          "type": "object",
+          "required": ["verdict"],
+          "properties": {
+            "verdict": { "type": "string", "enum": ["APPROVE", "REJECT", "CONDITIONAL"] },
+            "notes": { "type": "string" },
+            "comments": { "type": "string" }
+          }
+        },
+        "ux_customer_experience": {
+          "type": "object",
+          "required": ["verdict"],
+          "properties": {
+            "verdict": { "type": "string", "enum": ["APPROVE", "REJECT", "CONDITIONAL"] },
+            "notes": { "type": "string" },
+            "comments": { "type": "string" }
+          }
+        },
+        "qa_engineer": {
+          "type": "object",
+          "required": ["verdict"],
+          "properties": {
+            "verdict": { "type": "string", "enum": ["APPROVE", "REJECT", "CONDITIONAL"] },
+            "notes": { "type": "string" },
+            "comments": { "type": "string" }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,311 @@
+export type TipoDocumentoFiscal =
+  | 'ticket_maquina_fiscal'
+  | 'factura_digital'
+  | 'forma_libre'
+  | 'nota_credito';
+
+export type RubroGasto = 'alimentos' | 'ropa' | 'calzado' | 'mixto' | 'otros';
+
+export type TipoAlicuotaItem = 'E' | 'G16' | 'R8';
+
+export type EstadoFactura = 'revisar' | 'confirmada' | 'descartada';
+
+export interface FacturaItem {
+  descripcion: string;
+  cantidad: string;
+  precio_unitario_bs: string;
+  subtotal_bs: string;
+  tipo_alicuota: TipoAlicuotaItem;
+  rubro_sugerido?: RubroGasto | null;
+}
+
+export interface FacturaExtraida {
+  rif_emisor: string;
+  razon_social_emisor: string;
+  numero_factura: string;
+  numero_factura_afectada?: string | null;
+  numero_control: string | null;
+  serial_maquina_fiscal: string | null;
+  tipo_documento: TipoDocumentoFiscal;
+  fecha_emision: string;
+  categoria_slug: RubroGasto;
+  items: FacturaItem[];
+  monto_exento: string;
+  base_imponible_16: string;
+  iva_16: string;
+  base_imponible_8: string;
+  iva_8: string;
+  total_bs: string;
+  base_igtf_bs: string;
+  igtf_3_bs: string;
+  es_documento_no_fiscal?: boolean;
+  advertencia_rif_modulo11?: string | null;
+  confianza_ocr: string;
+  estado: EstadoFactura;
+  diferencia_cuadre_bs: string;
+  motivos_revision: string[];
+}
+
+export interface TasaBcvRecord {
+  fecha_valor: string;
+  usd_bs: string;
+  eur_bs?: string | null;
+  fuente: string;
+}
+
+export interface TasaBcvStatusResponse {
+  fecha_consultada: string;
+  disponible: boolean;
+  es_proximo_dia_habil: boolean;
+  tasa: TasaBcvRecord | null;
+  mensaje: string;
+}
+
+export interface ExtraccionPreviewResponse {
+  factura: FacturaExtraida;
+  staged_token: string;
+  mime_type: string;
+  sha256: string;
+  tasa_bcv_sugerida: string;
+  fecha_tasa_bcv: string;
+  tasa_bcv_disponible?: boolean;
+  tasa_es_proximo_dia_habil?: boolean;
+  total_usd_sugerido: string;
+  iva_deducible_usd_sugerido: string;
+  posible_duplicada: boolean;
+  motor_ocr_usado?: string;
+}
+
+export interface FacturaGuardada {
+  id: string;
+  rif_emisor: string;
+  razon_social_emisor: string;
+  numero_factura: string;
+  numero_factura_afectada?: string | null;
+  numero_control: string | null;
+  serial_maquina_fiscal: string | null;
+  tipo_documento: TipoDocumentoFiscal;
+  fecha_emision: string;
+  categoria_slug: RubroGasto;
+  monto_exento: string;
+  base_imponible_16: string;
+  iva_16: string;
+  base_imponible_8: string;
+  iva_8: string;
+  iva_deducible_bs: string;
+  total_bs: string;
+  base_igtf_bs: string;
+  igtf_3_bs: string;
+  fecha_tasa_bcv: string;
+  tasa_bcv_aplicada: string;
+  total_usd_bcv: string;
+  iva_deducible_usd_bcv: string;
+  comprobante_storage_key: string;
+  comprobante_mime_type: string;
+  estado: EstadoFactura;
+  diferencia_cuadre_bs: string;
+  motivos_revision: string[];
+  advertencia_rif_modulo11?: string | null;
+  items: FacturaItem[];
+}
+
+export interface RubroDashboardItem {
+  categoria_slug: RubroGasto;
+  cantidad_facturas: number;
+  total_bs: string;
+  total_usd_bcv: string;
+  iva_deducible_bs: string;
+  iva_deducible_usd_bcv: string;
+}
+
+export interface DashboardMensualResponse {
+  anio: number;
+  mes: number;
+  categoria_filtro: RubroGasto | null;
+  cantidad_confirmadas: number;
+  cantidad_por_revisar: number;
+  total_gastado_bs: string;
+  total_gastado_usd_bcv: string;
+  monto_exento_bs: string;
+  base_imponible_total_bs: string;
+  iva_deducible_acumulado_bs: string;
+  iva_deducible_acumulado_usd_bcv: string;
+  iva_rubros_prioritarios_bs?: string;
+  igtf_informativo_bs: string;
+  por_categoria: RubroDashboardItem[];
+}
+
+export interface MesResumenAnualItem {
+  mes: number;
+  cantidad_confirmadas: number;
+  total_gastado_bs: string;
+  total_gastado_usd_bcv: string;
+  iva_deducible_bs: string;
+  iva_deducible_usd_bcv: string;
+}
+
+export interface ResumenAnualResponse {
+  anio: number;
+  cantidad_confirmadas_anual: number;
+  total_anual_bs: string;
+  total_anual_usd_bcv: string;
+  monto_exento_anual_bs: string;
+  base_imponible_anual_bs: string;
+  iva_deducible_anual_bs: string;
+  iva_deducible_anual_usd_bcv: string;
+  por_mes: MesResumenAnualItem[];
+  por_categoria: RubroDashboardItem[];
+}
+
+export const RUBRO_LABELS: Record<RubroGasto, string> = {
+  alimentos: 'Alimentos',
+  ropa: 'Ropa',
+  calzado: 'Calzado',
+  mixto: 'Mixto',
+  otros: 'Otros'
+};
+
+export interface ResultadoCuadreLocal {
+  sumaCalculadaBs: string;
+  diferenciaBs: string;
+  ivaDeducibleBs: string;
+  esCuadreValido: boolean;
+  motivos: string[];
+  advertenciaModulo11: string | null;
+}
+
+const RIF_REGEX = /^[JVEGP]-\d{8}-\d$/;
+const RIF_MOD11_PREFIX: Record<string, number> = { V: 4, E: 8, J: 12, P: 16, G: 20 };
+const RIF_MOD11_WEIGHTS = [3, 2, 7, 6, 5, 4, 3, 2] as const;
+
+export function verifyRifModulo11(rifFormateado: string): {
+  valid: boolean;
+  expected: number | null;
+} {
+  if (!RIF_REGEX.test(rifFormateado)) {
+    return { valid: false, expected: null };
+  }
+  const letra = rifFormateado[0];
+  const cuerpo = rifFormateado.slice(2, 10);
+  const actual = Number(rifFormateado[11]);
+  let sum = RIF_MOD11_PREFIX[letra] ?? 0;
+  for (let i = 0; i < 8; i += 1) {
+    sum += Number(cuerpo[i]) * RIF_MOD11_WEIGHTS[i];
+  }
+  let expected = 11 - (sum % 11);
+  if (expected >= 10) expected = 0;
+  return { valid: actual === expected, expected };
+}
+
+export function parseToCentavos(raw: string | number): number {
+  const clean = String(raw ?? '0').replace(',', '.').trim();
+  const num = Number.parseFloat(clean);
+  if (!Number.isFinite(num) || num < 0) return 0;
+  return Math.round(num * 100);
+}
+
+export function formatCentavos(cents: number): string {
+  return (cents / 100).toFixed(2);
+}
+
+export function normalizeRifClient(raw: string): string {
+  const alnum = raw.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+  if (alnum.length === 10 && 'JVEGP'.includes(alnum[0]) && /^\d{9}$/.test(alnum.slice(1))) {
+    return `${alnum[0]}-${alnum.slice(1, 9)}-${alnum[9]}`;
+  }
+  return raw.trim().toUpperCase();
+}
+
+/**
+ * Replica exactamente en centavos enteros la regla tributaria del backend:
+ * abs((monto_exento + base_imponible_16 + iva_16 + base_imponible_8 + iva_8) - total_bs) <= 0.05
+ */
+export function evaluarCuadreFiscal(f: FacturaExtraida): ResultadoCuadreLocal {
+  const motivos: string[] = [];
+  const exento = parseToCentavos(f.monto_exento);
+  const base16 = parseToCentavos(f.base_imponible_16);
+  const iva16 = parseToCentavos(f.iva_16);
+  const base8 = parseToCentavos(f.base_imponible_8);
+  const iva8 = parseToCentavos(f.iva_8);
+  const total = parseToCentavos(f.total_bs);
+
+  const suma = exento + base16 + iva16 + base8 + iva8;
+  const diffCents = Math.abs(suma - total);
+
+  if (diffCents > 5) {
+    motivos.push(
+      `Descuadre aritmético de ${formatCentavos(diffCents)} Bs. (máximo permitido: 0.05 Bs.).`
+    );
+  }
+
+  const iva16Esperado = Math.round(base16 * 0.16);
+  if (Math.abs(iva16Esperado - iva16) > 5) {
+    motivos.push(
+      `IVA 16% (${formatCentavos(iva16)} Bs.) difiere del 16% de la base (${formatCentavos(iva16Esperado)} Bs.).`
+    );
+  }
+
+  const iva8Esperado = Math.round(base8 * 0.08);
+  if (Math.abs(iva8Esperado - iva8) > 5) {
+    motivos.push(
+      `IVA 8% (${formatCentavos(iva8)} Bs.) difiere del 8% de la base (${formatCentavos(iva8Esperado)} Bs.).`
+    );
+  }
+
+  const rifNorm = normalizeRifClient(f.rif_emisor);
+  if (!RIF_REGEX.test(rifNorm)) {
+    motivos.push('Formato de RIF inválido. Usa [JVEGP]-########-#.');
+  }
+
+  if (!f.numero_factura.trim()) {
+    motivos.push('Falta el Número de Factura.');
+  }
+
+  if (!(f.numero_control ?? '').trim() && !(f.serial_maquina_fiscal ?? '').trim()) {
+    motivos.push('Ingresa Nro. de Control o Serial de Máquina Fiscal.');
+  }
+
+  if (total <= 0) {
+    motivos.push('El total de la factura debe ser mayor a 0.00 Bs.');
+  }
+
+  if (f.es_documento_no_fiscal) {
+    motivos.push(
+      'Documento NO FISCAL / Nota de Entrega: no genera crédito fiscal ni IVA deducible (Providencia SNAT/2011/00071).'
+    );
+  }
+
+  if (f.tipo_documento === 'nota_credito' && !(f.numero_factura_afectada ?? '').trim()) {
+    motivos.push(
+      'Nota de Crédito requiere indicar el Nro. de Factura Afectada (Providencia SNAT/2011/00071).'
+    );
+  }
+
+  const now = new Date();
+  const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+    now.getDate()
+  ).padStart(2, '0')}`;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(f.fecha_emision) && f.fecha_emision > todayIso) {
+    motivos.push(`La fecha de emisión (${f.fecha_emision}) es futura; verifica la fecha impresa.`);
+  }
+
+  let advertenciaModulo11: string | null = null;
+  if (RIF_REGEX.test(rifNorm)) {
+    const mod11 = verifyRifModulo11(rifNorm);
+    if (!mod11.valid && mod11.expected !== null) {
+      advertenciaModulo11 = `Aviso SENIAT Módulo 11: para ${rifNorm.slice(
+        0,
+        10
+      )} el dígito verificador habitual es -${mod11.expected}. Verifica contra la imagen.`;
+    }
+  }
+
+  return {
+    sumaCalculadaBs: formatCentavos(suma),
+    diferenciaBs: formatCentavos(diffCents),
+    ivaDeducibleBs: formatCentavos(iva16 + iva8),
+    esCuadreValido: motivos.length === 0,
+    motivos,
+    advertenciaModulo11
+  };
+}

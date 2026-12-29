@@ -1,0 +1,40 @@
+# Dependencias y compilación
+node_modules/
+dist/
+build/
+.next/
+out/
+
+# Variables de entorno y credenciales (Blindaje de Ciberseguridad)
+.env
+.env.*
+*.env
+*.pem
+*.key
+*credentials*.json
+*token*.json
+*recovery*
+
+# Archivos con datos sensibles o documentos internos
+*.xlsx
+*.xls
+*.csv
+*.tsv
+*.pdf
+*.docx
+*.doc
+
+# Arquitectura Interna de Agentes, Memoria, Esquemas SQL y Tests Locales (Confidencial)
+GEMINI.md
+agents/
+harness/
+memory/
+backend/
+tests/
+
+# Sistema y editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log

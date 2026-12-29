@@ -1,0 +1,218 @@
+import type {
+  DashboardMensualResponse,
+  EstadoFactura,
+  ExtraccionPreviewResponse,
+  FacturaExtraida,
+  FacturaGuardada,
+  ResumenAnualResponse,
+  RubroGasto,
+  TasaBcvRecord,
+  TasaBcvStatusResponse
+} from '../types/factura';
+
+const API_BASE =
+  (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, '') || '/api/v1';
+
+async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 25000);
+  try {
+    const response = await fetch(url, {
+      ...init,
+      credentials: 'include',
+      signal: controller.signal
+    });
+    if (!response.ok) {
+      let message = `Error HTTP ${response.status}`;
+      try {
+        const body = (await response.json()) as { detail?: unknown };
+        if (typeof body.detail === 'string') {
+          message = body.detail;
+        } else if (Array.isArray(body.detail)) {
+          message = body.detail.map((e) => e.msg ?? JSON.stringify(e)).join('; ');
+        }
+      } catch {
+        // Mantiene mensaje genérico sin exponer trazas internas
+      }
+      throw new Error(message);
+    }
+    return (await response.json()) as T;
+  } finally {
+    window.clearTimeout(timeout);
+  }
+}
+
+export async function extractReceiptFile(file: File): Promise<ExtraccionPreviewResponse> {
+  const formData = new FormData();
+  formData.append('file', file);
+  return requestJson<ExtraccionPreviewResponse>(`${API_BASE}/facturas/extract`, {
+    method: 'POST',
+    body: formData
+  });
+}
+
+export async function parseQrFactura(qrPayload: string): Promise<ExtraccionPreviewResponse> {
+  return requestJson<ExtraccionPreviewResponse>(`${API_BASE}/facturas/parse-qr`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ qr_payload: qrPayload })
+  });
+}
+
+export async function saveFactura(params: {
+  factura: FacturaExtraida;
+  stagedToken?: string;
+  tasaBcvOverride?: string;
+}): Promise<FacturaGuardada> {
+  return requestJson<FacturaGuardada>(`${API_BASE}/facturas`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      factura: params.factura,
+      staged_token: params.stagedToken ?? null,
+      tasa_bcv_override: params.tasaBcvOverride || null
+    })
+  });
+}
+
+export async function updateFactura(params: {
+  id: string;
+  factura: FacturaExtraida;
+  tasaBcvOverride?: string;
+}): Promise<FacturaGuardada> {
+  return requestJson<FacturaGuardada>(`${API_BASE}/facturas/${encodeURIComponent(params.id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      factura: params.factura,
+      tasa_bcv_override: params.tasaBcvOverride || null
+    })
+  });
+}
+
+export async function deleteFactura(id: string): Promise<void> {
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 15000);
+  try {
+    const resp = await fetch(`${API_BASE}/facturas/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      credentials: 'include',
+      signal: controller.signal
+    });
+    if (!resp.ok && resp.status !== 204) {
+      throw new Error(`No se pudo eliminar la factura (HTTP ${resp.status}).`);
+    }
+  } finally {
+    window.clearTimeout(timeout);
+  }
+}
+
+export async function fetchFacturas(params: {
+  anio: number;
+  mes: number;
+  categoria?: RubroGasto | null;
+  estado?: EstadoFactura | null;
+}): Promise<FacturaGuardada[]> {
+  const qs = new URLSearchParams({
+    anio: String(params.anio),
+    mes: String(params.mes)
+  });
+  if (params.categoria) qs.set('categoria', params.categoria);
+  if (params.estado) qs.set('estado', params.estado);
+  return requestJson<FacturaGuardada[]>(`${API_BASE}/facturas?${qs.toString()}`);
+}
+
+export async function fetchDashboardMensual(params: {
+  anio: number;
+  mes: number;
+  categoria?: RubroGasto | null;
+}): Promise<DashboardMensualResponse> {
+  const qs = new URLSearchParams();
+  if (params.categoria) qs.set('categoria', params.categoria);
+  const suffix = qs.toString() ? `?${qs.toString()}` : '';
+  return requestJson<DashboardMensualResponse>(
+    `${API_BASE}/dashboard/${params.anio}/${params.mes}${suffix}`
+  );
+}
+
+export async function fetchResumenAnual(anio: number): Promise<ResumenAnualResponse> {
+  return requestJson<ResumenAnualResponse>(`${API_BASE}/dashboard/${anio}/anual`);
+}
+
+export async function fetchTasasBcvList(): Promise<TasaBcvRecord[]> {
+  return requestJson<TasaBcvRecord[]>(`${API_BASE}/tasas-bcv`);
+}
+
+export async function upsertManualTasaBcv(params: {
+  fecha_valor: string;
+  usd_bs: string;
+  fuente?: string;
+}): Promise<TasaBcvRecord> {
+  return requestJson<TasaBcvRecord>(`${API_BASE}/tasas-bcv`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      fecha_valor: params.fecha_valor,
+      usd_bs: params.usd_bs,
+      fuente: params.fuente ?? 'BCV Manual Verificado'
+    })
+  });
+}
+
+export function getReceiptPreviewUrl(params: {
+  facturaId?: string;
+  stagedToken?: string;
+}): string | null {
+  if (params.facturaId) {
+    return `${API_BASE}/facturas/${encodeURIComponent(params.facturaId)}/comprobante`;
+  }
+  if (params.stagedToken) {
+    return `${API_BASE}/facturas/staged/${encodeURIComponent(params.stagedToken)}`;
+  }
+  return null;
+}
+
+export function getExportUrl(params: {
+  anio: number;
+  mes: number;
+  formato: 'csv' | 'xlsx' | 'zip';
+}): string {
+  return `${API_BASE}/export/${params.anio}/${params.mes}?formato=${params.formato}&solo_confirmadas=true`;
+}
+
+export async function fetchTasaBcvStatus(fechaIso: string): Promise<TasaBcvStatusResponse> {
+  return requestJson<TasaBcvStatusResponse>(
+    `${API_BASE}/tasas-bcv/status/${encodeURIComponent(fechaIso)}`
+  );
+}
+
+export async function refreshTasaBcv(fechaIso?: string): Promise<TasaBcvStatusResponse> {
+  return requestJson<TasaBcvStatusResponse>(`${API_BASE}/tasas-bcv/refresh`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fecha_objetivo: fechaIso ?? null })
+  });
+}
+
+export interface AuthStatusResponse {
+  auth_required: boolean;
+  authenticated: boolean;
+}
+
+export async function fetchAuthStatus(): Promise<AuthStatusResponse> {
+  return requestJson<AuthStatusResponse>(`${API_BASE}/auth/status`);
+}
+
+export async function loginWithPin(pin: string): Promise<AuthStatusResponse> {
+  return requestJson<AuthStatusResponse>(`${API_BASE}/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ pin })
+  });
+}
+
+export async function logoutSession(): Promise<AuthStatusResponse> {
+  return requestJson<AuthStatusResponse>(`${API_BASE}/auth/logout`, {
+    method: 'POST'
+  });
+}
