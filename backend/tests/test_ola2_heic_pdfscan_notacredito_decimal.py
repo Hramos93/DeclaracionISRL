@@ -245,14 +245,58 @@ def test_swe01_migracion_sqlite_v1_sin_perdida_y_staged_uploads_persistente(
             'Z7C7039191', 'ticket_maquina_fiscal', '2026-12-27', '21722.44', '21722.44',
             '2026-12-28', '949.222600', 'k.jpg', 'image/jpeg', 'sha'
         );
+        CREATE TABLE factura_items (
+            id TEXT PRIMARY KEY,
+            factura_id TEXT NOT NULL REFERENCES facturas(id) ON DELETE CASCADE,
+            orden INTEGER NOT NULL DEFAULT 1,
+            descripcion TEXT NOT NULL,
+            cantidad NUMERIC NOT NULL DEFAULT 1.000,
+            precio_unitario_bs NUMERIC NOT NULL,
+            subtotal_bs NUMERIC NOT NULL,
+            tipo_alicuota TEXT NOT NULL,
+            categoria_id INTEGER REFERENCES categorias(id)
+        );
         """
     )
     conn.close()
 
-    # Inicializar repositorio ejecuta migración transparente y preserva la factura v1
+    # Inicializar repositorio ejecuta migración transparente sin corromper FK de factura_items
     repo1 = FactuVERepository(db_file)
     preserved = repo1.get_factura("owner-1", "inv-v1")
     assert preserved.total_bs == Decimal("21722.44")
+
+    # Insertar una nueva factura CON ítems tras la migración no debe lanzar OperationalError de FK
+    from app.schemas.factura import FacturaItemExtraido, TasaBcvRecord, TipoAlicuotaItem
+
+    nueva = FacturaExtraida(
+        rif_emisor="J-50395274-1",
+        razon_social_emisor="HIPER NEWTONS",
+        numero_factura="00100999",
+        serial_maquina_fiscal="Z7C7039191",
+        fecha_emision=date(2026, 12, 28),
+        categoria_slug=RubroGasto.ALIMENTOS,
+        items=[
+            FacturaItemExtraido(
+                descripcion="HUEVOS (E)",
+                cantidad=Decimal("1.000"),
+                precio_unitario_bs=Decimal("100.00"),
+                subtotal_bs=Decimal("100.00"),
+                tipo_alicuota=TipoAlicuotaItem.EXENTO,
+            )
+        ],
+        monto_exento=Decimal("100.00"),
+        total_bs=Decimal("100.00"),
+        estado=EstadoFactura.CONFIRMADA,
+    )
+    created_post_mig = repo1.create_factura(
+        owner_id="owner-1",
+        factura=nueva,
+        tasa_bcv=TasaBcvRecord(fecha_valor=date(2026, 12, 28), usd_bs=Decimal("949.222600")),
+        storage_key="post.jpg",
+        mime_type="image/jpeg",
+        sha256="1234" * 16,
+    )
+    assert len(created_post_mig.items) == 1
 
     # Guardar staged_meta persiste en disco entre instancias distintas (simulando reinicio de servidor)
     repo1.save_staged_meta(

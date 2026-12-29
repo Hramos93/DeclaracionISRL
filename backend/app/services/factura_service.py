@@ -167,15 +167,24 @@ class FacturaApplicationService:
     ) -> FacturaGuardada:
         validated = FacturaExtraida.model_validate(factura.model_dump())
 
+        already_promoted = False
         if staged_token:
-            raw_bytes = self.storage.read_staged(staged_token)
-            meta = self.repo.get_staged_meta(staged_token)
-            if meta:
-                mime_type, sha256 = meta
-            else:
-                mime_type, sha256 = inspect_magic_bytes(
-                    raw_bytes, max_bytes=self.max_upload_bytes
-                )
+            try:
+                raw_bytes = self.storage.read_staged(staged_token)
+                meta = self.repo.get_staged_meta(staged_token)
+                if meta:
+                    mime_type, sha256 = meta
+                else:
+                    mime_type, sha256 = inspect_magic_bytes(
+                        raw_bytes, max_bytes=self.max_upload_bytes
+                    )
+            except FileNotFoundError:
+                # Recuperación resiliente si un intento previo ya había movido el archivo a comprobantes/
+                recovered = self._try_recover_promoted_receipt(validated)
+                if recovered is None:
+                    raise
+                raw_bytes, mime_type, sha256 = recovered
+                already_promoted = True
         elif raw_payload is not None:
             raw_mime, _ = inspect_magic_bytes(
                 raw_payload, max_bytes=self.max_upload_bytes
@@ -195,25 +204,8 @@ class FacturaApplicationService:
             mime_type=mime_type,
         )
 
-        if self.repo.exists_duplicate(
-            owner_id, validated.rif_emisor, validated.numero_factura
-        ):
-            self.repo.create_factura(
-                owner_id=owner_id,
-                factura=validated,
-                tasa_bcv=tasa,
-                storage_key=final_key,
-                mime_type=mime_type,
-                sha256=sha256,
-            )
-
-        if staged_token:
-            self.storage.promote_staged(staged_token, final_key)
-            self.repo.delete_staged_meta(staged_token)
-        else:
-            self.storage.save_receipt(final_key, raw_bytes, mime_type)
-
-        return self.repo.create_factura(
+        # Primero persistimos en BD; solo si la transacción SQL tiene éxito movemos/borramos el staging
+        saved_record = self.repo.create_factura(
             owner_id=owner_id,
             factura=validated,
             tasa_bcv=tasa,
@@ -221,6 +213,32 @@ class FacturaApplicationService:
             mime_type=mime_type,
             sha256=sha256,
         )
+
+        if staged_token and not already_promoted:
+            self.storage.promote_staged(staged_token, final_key)
+            self.repo.delete_staged_meta(staged_token)
+        elif not staged_token:
+            self.storage.save_receipt(final_key, raw_bytes, mime_type)
+
+        return saved_record
+
+    def _try_recover_promoted_receipt(
+        self, factura: FacturaExtraida
+    ) -> Optional[tuple[bytes, str, str]]:
+        for candidate_mime in ("image/jpeg", "image/png", "image/webp", "application/pdf"):
+            candidate_key = build_safe_receipt_filename(
+                fecha_emision=factura.fecha_emision,
+                rif_emisor=factura.rif_emisor,
+                numero_factura=factura.numero_factura,
+                mime_type=candidate_mime,
+            )
+            try:
+                raw = self.storage.read_receipt(candidate_key)
+                mime_verif, sha = inspect_magic_bytes(raw, max_bytes=self.max_upload_bytes)
+                return raw, mime_verif, sha
+            except (FileNotFoundError, ValueError):
+                continue
+        return None
 
     def update_existing_factura(
         self,

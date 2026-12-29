@@ -85,6 +85,7 @@ class FactuVERepository:
         try:
             self._migrate_legacy_facturas_schema_if_needed(conn, ddl)
             conn.executescript(ddl)
+            self._heal_broken_items_fk_if_needed(conn)
             conn.execute("PRAGMA foreign_keys = ON;")
             # Limpia semillas antiguas de demostración (< 100 Bs.) que no estén referenciadas por facturas
             conn.execute(
@@ -127,36 +128,93 @@ class FactuVERepository:
             return
 
         conn.execute("PRAGMA foreign_keys = OFF;")
-        conn.execute("ALTER TABLE facturas RENAME TO facturas_legacy_v1;")
-        conn.executescript(ddl)
-        conn.execute(
-            """
-            INSERT INTO facturas (
-                id, owner_id, categoria_id, rif_emisor, razon_social_emisor,
-                numero_factura, numero_factura_afectada, numero_control, serial_maquina_fiscal,
-                tipo_documento, fecha_emision, monto_exento, base_imponible_16, iva_16,
-                base_imponible_8, iva_8, iva_deducible_bs, total_bs,
-                base_igtf_bs, igtf_3_bs, fecha_tasa_bcv, tasa_bcv_aplicada,
-                total_usd_bcv, iva_deducible_usd_bcv, comprobante_storage_key,
-                comprobante_mime_type, comprobante_sha256, qr_payload_json,
-                estado, diferencia_cuadre_bs, confianza_ocr, motivos_revision,
-                created_at, updated_at
+        conn.execute("PRAGMA legacy_alter_table = ON;")
+        try:
+            conn.execute("ALTER TABLE facturas RENAME TO facturas_legacy_v1;")
+            conn.executescript(ddl)
+            conn.execute(
+                """
+                INSERT INTO facturas (
+                    id, owner_id, categoria_id, rif_emisor, razon_social_emisor,
+                    numero_factura, numero_factura_afectada, numero_control, serial_maquina_fiscal,
+                    tipo_documento, fecha_emision, monto_exento, base_imponible_16, iva_16,
+                    base_imponible_8, iva_8, iva_deducible_bs, total_bs,
+                    base_igtf_bs, igtf_3_bs, fecha_tasa_bcv, tasa_bcv_aplicada,
+                    total_usd_bcv, iva_deducible_usd_bcv, comprobante_storage_key,
+                    comprobante_mime_type, comprobante_sha256, qr_payload_json,
+                    estado, diferencia_cuadre_bs, confianza_ocr, motivos_revision,
+                    created_at, updated_at
+                )
+                SELECT
+                    id, owner_id, categoria_id, rif_emisor, razon_social_emisor,
+                    numero_factura, NULL, numero_control, serial_maquina_fiscal,
+                    tipo_documento, fecha_emision, monto_exento, base_imponible_16, iva_16,
+                    base_imponible_8, iva_8, iva_deducible_bs, total_bs,
+                    base_igtf_bs, igtf_3_bs, fecha_tasa_bcv, tasa_bcv_aplicada,
+                    total_usd_bcv, iva_deducible_usd_bcv, comprobante_storage_key,
+                    comprobante_mime_type, comprobante_sha256, qr_payload_json,
+                    estado, diferencia_cuadre_bs, confianza_ocr, motivos_revision,
+                    created_at, updated_at
+                FROM facturas_legacy_v1;
+                """
             )
-            SELECT
-                id, owner_id, categoria_id, rif_emisor, razon_social_emisor,
-                numero_factura, NULL, numero_control, serial_maquina_fiscal,
-                tipo_documento, fecha_emision, monto_exento, base_imponible_16, iva_16,
-                base_imponible_8, iva_8, iva_deducible_bs, total_bs,
-                base_igtf_bs, igtf_3_bs, fecha_tasa_bcv, tasa_bcv_aplicada,
-                total_usd_bcv, iva_deducible_usd_bcv, comprobante_storage_key,
-                comprobante_mime_type, comprobante_sha256, qr_payload_json,
-                estado, diferencia_cuadre_bs, confianza_ocr, motivos_revision,
-                created_at, updated_at
-            FROM facturas_legacy_v1;
-            """
-        )
-        conn.execute("DROP TABLE facturas_legacy_v1;")
-        conn.execute("PRAGMA foreign_keys = ON;")
+            conn.execute("DROP TABLE facturas_legacy_v1;")
+        finally:
+            conn.execute("PRAGMA legacy_alter_table = OFF;")
+            conn.execute("PRAGMA foreign_keys = ON;")
+        conn.commit()
+
+    @staticmethod
+    def _heal_broken_items_fk_if_needed(conn: Any) -> None:
+        """
+        Auto-repara bases SQLite locales donde una migración previa sin legacy_alter_table
+        reescribió la llave foránea de factura_items hacia 'facturas_legacy_v1'.
+        """
+        row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='factura_items'"
+        ).fetchone()
+        if row is None or not row["sql"] or "facturas_legacy_v1" not in str(row["sql"]):
+            return
+
+        conn.execute("PRAGMA foreign_keys = OFF;")
+        conn.execute("PRAGMA legacy_alter_table = ON;")
+        try:
+            conn.execute("ALTER TABLE factura_items RENAME TO factura_items_repair_tmp;")
+            conn.execute(
+                """
+                CREATE TABLE factura_items (
+                    id                  TEXT PRIMARY KEY,
+                    factura_id          TEXT NOT NULL REFERENCES facturas(id) ON DELETE CASCADE,
+                    orden               INTEGER NOT NULL DEFAULT 1,
+                    descripcion         TEXT NOT NULL,
+                    cantidad            NUMERIC NOT NULL DEFAULT 1.000 CHECK (cantidad > 0),
+                    precio_unitario_bs  NUMERIC NOT NULL CHECK (precio_unitario_bs >= 0),
+                    subtotal_bs         NUMERIC NOT NULL CHECK (subtotal_bs >= 0),
+                    tipo_alicuota       TEXT NOT NULL CHECK (tipo_alicuota IN ('E', 'G16', 'R8')),
+                    categoria_id        INTEGER REFERENCES categorias(id)
+                );
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO factura_items (
+                    id, factura_id, orden, descripcion, cantidad,
+                    precio_unitario_bs, subtotal_bs, tipo_alicuota, categoria_id
+                )
+                SELECT
+                    id, factura_id, orden, descripcion, cantidad,
+                    precio_unitario_bs, subtotal_bs, tipo_alicuota, categoria_id
+                FROM factura_items_repair_tmp
+                WHERE factura_id IN (SELECT id FROM facturas);
+                """
+            )
+            conn.execute("DROP TABLE factura_items_repair_tmp;")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_factura_items_factura ON factura_items (factura_id);"
+            )
+        finally:
+            conn.execute("PRAGMA legacy_alter_table = OFF;")
+            conn.execute("PRAGMA foreign_keys = ON;")
         conn.commit()
 
     # ------------------------------------------------------------------
