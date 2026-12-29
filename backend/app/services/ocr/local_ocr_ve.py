@@ -50,6 +50,18 @@ FOOD_KEYWORDS = (
     "PATILLA",
     "PAN",
     "CAFE",
+    "REFRESCO",
+    "COCA",
+    "PEPSI",
+    "BEBIDA",
+    "JUGO",
+    "AGUA",
+    "MUNCHY",
+    "SNACK",
+    "CHOCO",
+    "ACEITE",
+    "AZUCAR",
+    "ATUN",
 )
 CLOTHING_KEYWORDS = (
     "TEXTIL",
@@ -216,22 +228,22 @@ def extract_text_passes_from_bytes(payload: bytes, mime_type: str) -> tuple[str,
 
 def parse_ve_money_tokens(text_fragment: str) -> list[Decimal]:
     """
-    Extrae montos monetarios venezolanos manejando formatos térmicos:
-    - 'Bs 21.722,44' | 'Bs 1,693.41' | 'Bs 9.445)21' | 'Bs 370,20'
+    Extrae montos monetarios venezolanos manejando formatos térmicos (incluyendo espacios
+    en fuentes anchas como Farmatodo 'Bs 2. 589, 06' o 'Bs 1. 227,59'):
+    - 'Bs 21.722,44' | 'Bs 2. 589, 06' | 'Bs 1,693.41' | 'Bs 9.445)21' | 'Bs 370,20'
     """
     results: list[Decimal] = []
-    # Busca grupos numéricos que terminen en separador decimal (, . o paréntesis por ruido matricial) + 2 dígitos
-    pattern = re.compile(r"(?<![A-Za-z0-9])(\d{1,3}(?:[.,]\d{3,4})*[.,)]\d{2})(?!\d|%)" )
+    pattern = re.compile(
+        r"(?<![A-Za-z0-9])(\d{1,3}(?:[.,]\s?\d{3,4})*[.,)]\s?\d{2})(?!\d|%)"
+    )
     for match in pattern.finditer(text_fragment):
-        token = match.group(1)
+        token = re.sub(r"\s+", "", match.group(1))
         cents = token[-2:]
         integer_raw = token[:-3]
-        # Si un grupo de miles intermedio capturó un dígito fantasma por mancha (ej. '10.5839' -> 4 dígitos tras punto)
         parts = re.split(r"[.,]", integer_raw)
         cleaned_parts: list[str] = []
         for idx, p in enumerate(parts):
             if idx > 0 and len(p) == 4:
-                # Conserva los primeros 3 dígitos del grupo de miles
                 cleaned_parts.append(p[:3])
             else:
                 cleaned_parts.append(p)
@@ -300,8 +312,9 @@ def _extract_emisor_rif_and_name(lines_primary: list[str], lines_secondary: list
 
 
 def _clean_merchant_line(raw: str) -> str:
-    # Limpia artefactos de borde izquierdo/derecho del OCR
-    cleaned = re.sub(r"^[^A-Za-z0-9]+", "", raw).strip()
+    # Limpia artefactos de borde izquierdo/derecho del OCR y glifo ¢ -> C (ej. FARMATODO, ¢. A.)
+    cleaned = raw.replace("¢", "C")
+    cleaned = re.sub(r"^[^A-Za-z0-9]+", "", cleaned).strip()
     cleaned = re.sub(r"^[A-Za-z0-9]{1,2}[:;|.-]+\s+", "", cleaned)
     cleaned = re.sub(r"^[A-Za-z]{1,2}\s{2,}", "", cleaned)
     cleaned = re.sub(r"\s{2,}[A-Za-z0-9]{1,2}[^A-Za-z0-9]*$", "", cleaned)
@@ -335,21 +348,41 @@ def _looks_like_merchant_name(text: str) -> bool:
 
 
 def _extract_fecha_emision(combined_text: str) -> date:
-    # Busca FECHA: DD-MM-YYYY o DD/MM/YYYY
+    today = date.today()
+    candidates: list[date] = []
+
     for m in re.finditer(r"(\d{2})\s*[-/.]\s*(\d{2})\s*[-/.]\s*(20\d{2})", combined_text):
         day, month, year = int(m.group(1)), int(m.group(2)), int(m.group(3))
         try:
-            return date(year, month, day)
+            candidates.append(date(year, month, day))
         except ValueError:
             continue
-    # Fallback YYYY-MM-DD
+
     for m in re.finditer(r"(20\d{2})\s*[-/.]\s*(\d{2})\s*[-/.]\s*(\d{2})", combined_text):
         year, month, day = int(m.group(1)), int(m.group(2)), int(m.group(3))
         try:
-            return date(year, month, day)
+            candidates.append(date(year, month, day))
         except ValueError:
             continue
-    return date.today()
+
+    # 1. Prioriza fechas plausibles no futuras (evita ruido de marca de agua ej. '2096' cuando la otra pasada leyó '2026')
+    plausible = [d for d in candidates if 2018 <= d.year <= today.year and d <= today]
+    if plausible:
+        return plausible[0]
+
+    # 2. Auto-corrección si la única lectura confundió la década por marca de agua del papel (ej. 2096 -> 2026)
+    for d in candidates:
+        if d.year > today.year + 1 and (d.year % 10) == (today.year % 10):
+            try:
+                healed = date(today.year, d.month, d.day)
+                if healed <= today:
+                    return healed
+            except ValueError:
+                continue
+
+    if candidates:
+        return candidates[0]
+    return today
 
 
 def _extract_numero_factura(text_primary: str, text_secondary: str) -> str:
@@ -411,55 +444,62 @@ def _extract_serial_and_control(
 
 
 def _extract_items_and_rubro(
-    lines: list[str], razon_social: str
+    lines_primary: list[str], razon_social: str, lines_secondary: Optional[list[str]] = None
 ) -> tuple[list[FacturaItemExtraido], RubroGasto]:
-    items: list[FacturaItemExtraido] = []
     item_line_re = re.compile(
-        r"^(.+?)\s*\(([EGR6])\)\s*(?:[B8YHV]S\.?\s*)?(\d{1,3}(?:[.,]\d{3})*[.,)]\d{2})",
+        r"^(.+?)\s*\(([EGR64C])\)\s*(?:[B8YHV]S\.?\s*)?(\d{1,3}(?:[.,]\s?\d{3})*[.,)]\s?\d{2})",
         re.IGNORECASE,
     )
 
-    for ln in lines:
-        m = item_line_re.search(ln)
-        if not m:
-            continue
-        raw_desc = re.sub(r"^[^A-Za-z0-9]+", "", m.group(1)).strip()
-        raw_desc = re.sub(r"^[0-9A-Za-z]{1,2}[\])\s]{2,}", "", raw_desc).strip()
-        if len(raw_desc) < 3:
-            continue
-        marker = m.group(2).upper()
-        # En tickets térmicos '(G)' a veces es leído como '(6)' por Tesseract
-        alicuota = (
-            TipoAlicuotaItem.EXENTO
-            if marker == "E"
-            else TipoAlicuotaItem.REDUCIDA_8
-            if marker == "R"
-            else TipoAlicuotaItem.GENERAL_16
-        )
-        amounts = parse_ve_money_tokens(m.group(3))
-        if not amounts:
-            continue
-        amt = amounts[-1]
-        up_desc = raw_desc.upper()
-        if any(k in up_desc for k in FOOD_KEYWORDS):
-            item_rubro = RubroGasto.ALIMENTOS
-        elif any(k in up_desc for k in CLOTHING_KEYWORDS):
-            item_rubro = RubroGasto.ROPA
-        elif any(k in up_desc for k in FOOTWEAR_KEYWORDS):
-            item_rubro = RubroGasto.CALZADO
-        else:
-            item_rubro = RubroGasto.OTROS
-
-        items.append(
-            FacturaItemExtraido(
-                descripcion=f"{raw_desc} ({'G' if marker == '6' else marker})"[:255],
-                cantidad=Decimal("1.000"),
-                precio_unitario_bs=amt,
-                subtotal_bs=amt,
-                tipo_alicuota=alicuota,
-                rubro_sugerido=item_rubro,
+    def _parse_lines(line_list: list[str]) -> list[FacturaItemExtraido]:
+        parsed_items: list[FacturaItemExtraido] = []
+        for ln in line_list:
+            m = item_line_re.search(ln)
+            if not m:
+                continue
+            raw_desc = re.sub(r"^[^A-Za-z0-9]+", "", m.group(1)).strip()
+            raw_desc = re.sub(r"^[0-9A-Za-z]{1,2}[\])\s]{2,}", "", raw_desc).strip()
+            if len(raw_desc) < 3:
+                continue
+            marker = m.group(2).upper()
+            alicuota = (
+                TipoAlicuotaItem.EXENTO
+                if marker == "E"
+                else TipoAlicuotaItem.REDUCIDA_8
+                if marker == "R"
+                else TipoAlicuotaItem.GENERAL_16
             )
-        )
+            amounts = parse_ve_money_tokens(m.group(3))
+            if not amounts:
+                continue
+            amt = amounts[-1]
+            up_desc = raw_desc.upper()
+            if any(k in up_desc for k in FOOD_KEYWORDS):
+                item_rubro = RubroGasto.ALIMENTOS
+            elif any(k in up_desc for k in CLOTHING_KEYWORDS):
+                item_rubro = RubroGasto.ROPA
+            elif any(k in up_desc for k in FOOTWEAR_KEYWORDS):
+                item_rubro = RubroGasto.CALZADO
+            else:
+                item_rubro = RubroGasto.OTROS
+
+            norm_marker = "E" if marker == "E" else ("R" if marker == "R" else "G")
+            parsed_items.append(
+                FacturaItemExtraido(
+                    descripcion=f"{raw_desc} ({norm_marker})"[:255],
+                    cantidad=Decimal("1.000"),
+                    precio_unitario_bs=amt,
+                    subtotal_bs=amt,
+                    tipo_alicuota=alicuota,
+                    rubro_sugerido=item_rubro,
+                )
+            )
+        return parsed_items
+
+    items_p = _parse_lines(lines_primary)
+    items_s = _parse_lines(lines_secondary) if lines_secondary else []
+    # Elige la pasada que haya capturado más líneas completas de producto
+    items = items_s if len(items_s) > len(items_p) else items_p
 
     corpus = (razon_social + " " + " ".join(i.descripcion for i in items)).upper()
     has_food = any(k in corpus for k in FOOD_KEYWORDS)
@@ -495,7 +535,7 @@ def parse_venezuelan_fiscal_text(
     fecha_emision = _extract_fecha_emision(text_primary + "\n" + text_secondary)
     numero_factura = _extract_numero_factura(text_primary, text_secondary)
     serial_mh, numero_control = _extract_serial_and_control(lines_p, lines_s)
-    items, categoria_slug = _extract_items_and_rubro(lines_p, razon_social)
+    items, categoria_slug = _extract_items_and_rubro(lines_p, razon_social, lines_s)
 
     exento: Decimal = Decimal("0.00")
     base_16: Decimal = Decimal("0.00")
@@ -558,7 +598,12 @@ def parse_venezuelan_fiscal_text(
     if total_bs == Decimal("0.00") and subttl is not None:
         total_bs = quantize_money(subttl + iva_16 + iva_8)
 
-    # Si el ticket aún no tenía monto total legible, suma ítems o deja 0.01 en estado 'revisar'
+    # Si el desglose fiscal (Exento + Bases + IVA) sí fue leído pero la línea TOTAL estaba cortada o borrosa
+    tax_components_sum = quantize_money(exento + base_16 + iva_16 + base_8 + iva_8)
+    if total_bs == Decimal("0.00") and tax_components_sum > Decimal("0.00"):
+        total_bs = tax_components_sum
+
+    # Último recurso: suma de ítems o 0.01 en estado 'revisar'
     if total_bs <= Decimal("0.00"):
         items_sum = sum((i.subtotal_bs for i in items), Decimal("0.00"))
         total_bs = items_sum if items_sum > Decimal("0.00") else Decimal("0.01")
