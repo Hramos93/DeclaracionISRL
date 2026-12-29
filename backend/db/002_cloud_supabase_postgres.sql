@@ -4,6 +4,18 @@
 -- ============================================================================
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
+CREATE TABLE IF NOT EXISTS usuarios (
+    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    nombre_completo     VARCHAR(160) NOT NULL,
+    tipo_documento      CHAR(1) NOT NULL CHECK (tipo_documento IN ('V', 'E', 'J', 'G', 'P')),
+    cedula_base         VARCHAR(12) NOT NULL,
+    rif_fiscal          VARCHAR(14) NOT NULL,
+    pin_pbkdf2_hash     VARCHAR(255),
+    es_principal        BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT uq_usuario_documento UNIQUE (tipo_documento, cedula_base)
+);
+
 CREATE TABLE IF NOT EXISTS categorias (
     id              SMALLSERIAL PRIMARY KEY,
     slug            VARCHAR(32) NOT NULL UNIQUE CHECK (slug IN ('alimentos', 'ropa', 'calzado', 'mixto', 'otros')),
@@ -65,6 +77,10 @@ CREATE TABLE IF NOT EXISTS facturas (
     qr_payload_json         JSONB,
     estado                  VARCHAR(20) NOT NULL DEFAULT 'revisar'
                             CHECK (estado IN ('revisar', 'confirmada', 'descartada')),
+    cliente_documento       VARCHAR(40),
+    cliente_nombre          VARCHAR(160),
+    estado_titularidad      VARCHAR(20) NOT NULL DEFAULT 'verificado'
+                            CHECK (estado_titularidad IN ('verificado', 'pendiente', 'rechazado')),
     diferencia_cuadre_bs    NUMERIC(18, 2) GENERATED ALWAYS AS (
                                 ABS((monto_exento + base_imponible_16 + iva_16 + base_imponible_8 + iva_8) - total_bs)
                             ) STORED,

@@ -13,7 +13,12 @@ from app.core.security import (
     verify_pin_constant_time,
     verify_signed_session_token,
 )
-from app.db.repository import DuplicateInvoiceError, InvoiceNotFoundError
+from app.db.repository import (
+    DuplicateInvoiceError,
+    DuplicateUserError,
+    InvoiceNotFoundError,
+    OwnershipMismatchError,
+)
 from app.schemas.factura import (
     DashboardMensualResponse,
     EstadoFactura,
@@ -26,6 +31,9 @@ from app.schemas.factura import (
     TasaBcvRecord,
     TasaBcvRefreshRequest,
     TasaBcvStatusResponse,
+    UsuarioActivarRequest,
+    UsuarioCrearRequest,
+    UsuarioResponse,
 )
 from app.services.export_service import (
     generate_libro_compras_csv,
@@ -33,6 +41,7 @@ from app.services.export_service import (
     generate_monthly_backup_zip,
 )
 from app.services.factura_service import FacturaApplicationService
+from app.services.identity_matcher import verify_user_pin
 
 router = APIRouter()
 
@@ -67,9 +76,40 @@ def enforce_rate_limit(request: Request, bucket: str, max_hits: int) -> None:
         )
 
 
+def _get_cookie_hmac_secret(settings: object) -> str:
+    sec = getattr(settings, "session_secret", None)
+    return str(sec) if sec else "factuve-local-profile-hmac-v1"
+
+
+def _set_profile_cookie(response: Response, user_id: str, settings: object) -> None:
+    secret = _get_cookie_hmac_secret(settings)
+    signed = create_signed_session_token(user_id, secret)
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=signed,
+        httponly=True,
+        secure=bool(getattr(settings, "cookie_secure", False)),
+        samesite="strict",
+        max_age=86400 * 30,
+        path="/",
+    )
+
+
 def get_owner_id(request: Request) -> str:
     settings = request.app.state.settings
+    service: FacturaApplicationService = request.app.state.factura_service
+
     if not settings.auth_required:
+        cookie_token = request.cookies.get(SESSION_COOKIE_NAME, "")
+        if cookie_token:
+            uid = verify_signed_session_token(
+                cookie_token, _get_cookie_hmac_secret(settings)
+            )
+            if uid and service.repo.get_usuario(uid) is not None:
+                return uid
+        principal = service.repo.get_principal_usuario()
+        if principal is not None:
+            return str(principal["id"])
         return settings.default_owner_id
 
     # Fail-Closed obligatorio en modo nube/protegido (SEC-01)
@@ -83,6 +123,11 @@ def get_owner_id(request: Request) -> str:
     owner = verify_signed_session_token(cookie_token, settings.session_secret)
     if not owner:
         raise HTTPException(status_code=401, detail="Sesión expirada o no autenticada.")
+    if service.repo.get_usuario(owner) is not None:
+        return owner
+    principal = service.repo.get_principal_usuario()
+    if principal is not None:
+        return str(principal["id"])
     return owner
 
 
@@ -153,6 +198,100 @@ def health_check(request: Request) -> dict[str, str]:
     }
 
 
+@router.get("/usuarios", response_model=list[UsuarioResponse])
+def list_usuarios_endpoint(
+    service: FacturaApplicationService = Depends(get_service),
+    owner_id: str = Depends(get_owner_id),
+) -> list[UsuarioResponse]:
+    users = service.repo.list_usuarios()
+    return [
+        UsuarioResponse(
+            id=u["id"],
+            nombre_completo=u["nombre_completo"],
+            tipo_documento=u["tipo_documento"],
+            cedula_base=u["cedula_base"],
+            rif_fiscal=u["rif_fiscal"],
+            tiene_pin=u["tiene_pin"],
+            es_principal=u["es_principal"],
+            activo_en_sesion=(u["id"] == owner_id),
+        )
+        for u in users
+    ]
+
+
+@router.post("/usuarios", response_model=UsuarioResponse, status_code=201)
+def create_usuario_endpoint(
+    body: UsuarioCrearRequest,
+    request: Request,
+    response: Response,
+    service: FacturaApplicationService = Depends(get_service),
+    _owner_id: str = Depends(get_owner_id),
+) -> UsuarioResponse:
+    settings = request.app.state.settings
+    enforce_rate_limit(request, "usuarios_write", settings.rate_limit_extract_per_min)
+    try:
+        created = service.repo.create_usuario(
+            nombre_completo=body.nombre_completo,
+            tipo_documento=body.tipo_documento,
+            cedula=body.cedula,
+            pin=body.pin,
+        )
+    except DuplicateUserError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    _set_profile_cookie(response, created["id"], settings)
+    return UsuarioResponse(
+        id=created["id"],
+        nombre_completo=created["nombre_completo"],
+        tipo_documento=created["tipo_documento"],
+        cedula_base=created["cedula_base"],
+        rif_fiscal=created["rif_fiscal"],
+        tiene_pin=created["tiene_pin"],
+        es_principal=created["es_principal"],
+        activo_en_sesion=True,
+    )
+
+
+@router.post("/usuarios/{user_id}/activar", response_model=UsuarioResponse)
+def activar_usuario_endpoint(
+    user_id: str,
+    request: Request,
+    response: Response,
+    body: Optional[UsuarioActivarRequest] = None,
+    service: FacturaApplicationService = Depends(get_service),
+    _owner_id: str = Depends(get_owner_id),
+) -> UsuarioResponse:
+    settings = request.app.state.settings
+    enforce_rate_limit(request, "user_switch", settings.rate_limit_login_per_min)
+    target = service.repo.get_usuario(user_id)
+    if target is None:
+        raise HTTPException(status_code=404, detail="Perfil de contribuyente no encontrado.")
+
+    if target["pin_pbkdf2_hash"]:
+        candidate_pin = (body.pin if body else None) or ""
+        if not candidate_pin or not verify_user_pin(
+            candidate_pin, target["pin_pbkdf2_hash"]
+        ):
+            raise HTTPException(
+                status_code=401,
+                detail="PIN del perfil de contribuyente incorrecto o requerido.",
+            )
+
+    _set_profile_cookie(response, target["id"], settings)
+    return UsuarioResponse(
+        id=target["id"],
+        nombre_completo=target["nombre_completo"],
+        tipo_documento=target["tipo_documento"],
+        cedula_base=target["cedula_base"],
+        rif_fiscal=target["rif_fiscal"],
+        tiene_pin=target["tiene_pin"],
+        es_principal=target["es_principal"],
+        activo_en_sesion=True,
+    )
+
+
 @router.post("/facturas/extract", response_model=ExtraccionPreviewResponse)
 async def extract_factura_endpoint(
     request: Request,
@@ -210,6 +349,19 @@ def preview_staged_receipt(
     return Response(content=raw, media_type=mime_type)
 
 
+@router.delete("/facturas/staged/{staged_token}", status_code=204)
+def discard_staged_receipt_endpoint(
+    staged_token: str,
+    service: FacturaApplicationService = Depends(get_service),
+    owner_id: str = Depends(get_owner_id),
+) -> Response:
+    try:
+        service.discard_staged_upload(owner_id=owner_id, staged_token=staged_token)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return Response(status_code=204)
+
+
 @router.post("/facturas", response_model=FacturaGuardada, status_code=201)
 def create_factura_endpoint(
     body: FacturaCrearRequest,
@@ -223,6 +375,8 @@ def create_factura_endpoint(
             staged_token=body.staged_token,
             tasa_bcv_override=body.tasa_bcv_override,
         )
+    except OwnershipMismatchError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except DuplicateInvoiceError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except (FileNotFoundError, FileSecurityError, ValueError) as exc:
@@ -269,6 +423,8 @@ def update_factura_endpoint(
             factura=body.factura,
             tasa_bcv_override=body.tasa_bcv_override,
         )
+    except OwnershipMismatchError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except InvoiceNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except DuplicateInvoiceError as exc:

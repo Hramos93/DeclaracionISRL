@@ -443,6 +443,62 @@ def _extract_serial_and_control(
     return serial_fiscal, numero_control
 
 
+def _extract_buyer_info(
+    lines_primary: list[str], lines_secondary: list[str], rif_emisor: str
+) -> tuple[Optional[str], Optional[str]]:
+    """
+    Extrae (cliente_nombre, cliente_documento) de la sección de datos del comprador en el ticket
+    (ej. 'Cliente: CARLOS' + 'Rif: V14580230', o 'RAZON SOCIAL: Tienda 197 Caja 6' + 'RIF/C.I.: V202602061976'),
+    descartando siempre el RIF del propio comercio emisor.
+    """
+    emisor_digits = re.sub(r"\D", "", rif_emisor)
+    emisor_body = emisor_digits[:8] if len(emisor_digits) >= 8 else emisor_digits
+
+    name_re = re.compile(
+        r"(?:CLIENTES?|NOMBRE(?:\s+Y\s+APELLIDO)?|RAZ[OÓ]N\s+SOCIAL(?:\s+CLIENTE)?)\s*[:.,;-]+\s*(.+)",
+        re.IGNORECASE,
+    )
+    doc_re = re.compile(
+        r"(?:RIF\s*/\s*C\.?\s*[I1]\.?|C\.?\s*[I1]\.?|C[EÉ]DULA|RIF)\s*[:.+,-]+\s*([VEJGP¥UY]?\s*[-.]?\s*\d[\d.]{4,14}(?:-\d)?)",
+        re.IGNORECASE,
+    )
+
+    cliente_nombre: Optional[str] = None
+    cliente_doc: Optional[str] = None
+
+    for lines in (lines_primary, lines_secondary):
+        # Saltamos las primeras 2 líneas del encabezado SENIAT / RIF Emisor
+        body_lines = lines[2:] if len(lines) > 3 else lines
+        for ln in body_lines:
+            if not cliente_nombre:
+                m_name = name_re.search(ln)
+                if m_name:
+                    raw_n = m_name.group(1).strip()
+                    # Corta si en la misma línea sigue 'Cod. Afil' o 'RIF:'
+                    raw_n = re.split(
+                        r"\b(?:COD\.?\s*AFIL|RIF|C\.?I\.?|TELEFONO|TLF)\b",
+                        raw_n,
+                        flags=re.IGNORECASE,
+                    )[0].strip()
+                    raw_n = re.sub(r"\s{2,}[A-Za-z0-9]{1,2}[^A-Za-z0-9]*$", "", raw_n)
+                    raw_n = re.sub(r"[^A-Za-z0-9ÁÉÍÓÚÑáéíóúñ.,&' -]+$", "", raw_n).strip()
+                    if len(raw_n) >= 2:
+                        cliente_nombre = raw_n[:160]
+
+            if not cliente_doc:
+                m_doc = doc_re.search(ln)
+                if m_doc:
+                    cand = m_doc.group(1).strip().upper()
+                    if cand and cand[0] in ("¥", "U", "Y"):
+                        cand = "V" + cand[1:]
+                    cand_digits = re.sub(r"\D", "", cand)
+                    if emisor_body and cand_digits.startswith(emisor_body):
+                        continue
+                    cliente_doc = re.sub(r"\s+", "", cand)[:40]
+
+    return cliente_nombre, cliente_doc
+
+
 def _extract_items_and_rubro(
     lines_primary: list[str], razon_social: str, lines_secondary: Optional[list[str]] = None
 ) -> tuple[list[FacturaItemExtraido], RubroGasto]:
@@ -532,6 +588,7 @@ def parse_venezuelan_fiscal_text(
     lines_s = [ln.strip() for ln in (text_secondary or text_primary).splitlines() if ln.strip()]
 
     rif_emisor, razon_social = _extract_emisor_rif_and_name(lines_p, lines_s)
+    cliente_nombre, cliente_doc = _extract_buyer_info(lines_p, lines_s, rif_emisor)
     fecha_emision = _extract_fecha_emision(text_primary + "\n" + text_secondary)
     numero_factura = _extract_numero_factura(text_primary, text_secondary)
     serial_mh, numero_control = _extract_serial_and_control(lines_p, lines_s)
@@ -634,6 +691,8 @@ def parse_venezuelan_fiscal_text(
         serial_maquina_fiscal=serial_mh,
         tipo_documento=tipo_doc,
         fecha_emision=fecha_emision,
+        cliente_nombre=cliente_nombre,
+        cliente_documento=cliente_doc,
         categoria_slug=categoria_slug,
         items=items,
         monto_exento=exento,

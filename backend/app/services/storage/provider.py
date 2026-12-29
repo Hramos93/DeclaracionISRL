@@ -22,6 +22,10 @@ class ReceiptStorageProvider(ABC):
         """Mueve/promueve el archivo temporal a su clave definitiva YYYY-MM-DD_RIF_NroFactura.ext."""
 
     @abstractmethod
+    def delete_staged(self, staged_token: str) -> None:
+        """Elimina inmediatamente un archivo temporal _staged cuando la factura es rechazada o descartada."""
+
+    @abstractmethod
     def save_receipt(self, final_key: str, payload: bytes, mime_type: str) -> str:
         """Guarda directamente un comprobante con su clave definitiva."""
 
@@ -91,6 +95,11 @@ class LocalPrivateStorageProvider(ReceiptStorageProvider):
         if staged_file.exists():
             staged_file.unlink()
         return final_key
+
+    def delete_staged(self, staged_token: str) -> None:
+        staged_file = self._safe_path(self.staged_dir, f"{staged_token}.bin")
+        if staged_file.exists():
+            staged_file.unlink()
 
     def save_receipt(self, final_key: str, payload: bytes, mime_type: str) -> str:
         dest = self._safe_path(self.receipts_dir, final_key)

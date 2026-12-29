@@ -200,7 +200,9 @@ class GeminiMultimodalExtractor(InvoiceExtractorProvider):
         "5. total_bs: Toma la línea 'TOTAL' de la factura (NO tomes 'TARJETA DEBITO' ni sumes 'CAMBIO').\n"
         "6. Separa monto_exento (EXENTO), base_imponible_16 (BI G16,00%), iva_16 (IVA G16,00%), "
         "base_imponible_8, iva_8, y registra cualquier IGTF 3% aparte en base_igtf_bs e igtf_3_bs.\n"
-        "7. es_documento_no_fiscal: Marca true si el comprobante dice 'NO FISCAL', 'NOTA DE ENTREGA' o 'PRE-CUENTA'."
+        "7. es_documento_no_fiscal: Marca true si el comprobante dice 'NO FISCAL', 'NOTA DE ENTREGA' o 'PRE-CUENTA'.\n"
+        "8. cliente_nombre y cliente_documento: Extrae el Nombre/Razón Social del comprador (Cliente:) y su Cédula/RIF "
+        "(Rif:/RIF/C.I.: del cliente, nunca el del comercio emisor)."
     )
 
     def __init__(self, api_key: str, model: str = "gemini-2.5-flash") -> None:
@@ -228,6 +230,7 @@ class GeminiMultimodalExtractor(InvoiceExtractorProvider):
                                 "Devuelve exclusivamente un objeto JSON válido con los campos de "
                                 "FacturaExtraida: rif_emisor, razon_social_emisor, numero_factura, "
                                 "numero_control, serial_maquina_fiscal, tipo_documento, fecha_emision (YYYY-MM-DD), "
+                                "cliente_nombre, cliente_documento, "
                                 "categoria_slug, items (descripcion, cantidad, precio_unitario_bs, subtotal_bs, "
                                 "tipo_alicuota en E|G16|R8), monto_exento, base_imponible_16, iva_16, "
                                 "base_imponible_8, iva_8, total_bs, base_igtf_bs, igtf_3_bs, confianza_ocr."

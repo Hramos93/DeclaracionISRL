@@ -28,6 +28,8 @@ export interface FacturaExtraida {
   serial_maquina_fiscal: string | null;
   tipo_documento: TipoDocumentoFiscal;
   fecha_emision: string;
+  cliente_nombre?: string | null;
+  cliente_documento?: string | null;
   categoria_slug: RubroGasto;
   items: FacturaItem[];
   monto_exento: string;
@@ -74,6 +76,26 @@ export interface ExtraccionPreviewResponse {
   iva_deducible_usd_sugerido: string;
   posible_duplicada: boolean;
   motor_ocr_usado?: string;
+  titularidad_valida?: boolean;
+  estado_titularidad?: string;
+  motivo_titularidad?: string | null;
+}
+
+export interface UsuarioPerfil {
+  id: string;
+  nombre_completo: string;
+  tipo_documento: string;
+  cedula_base: string;
+  rif_fiscal: string;
+  tiene_pin: boolean;
+  es_principal: boolean;
+  activo_en_sesion: boolean;
+}
+
+export interface EvaluacionTitularidadLocal {
+  esValida: boolean;
+  estado: 'verificado' | 'rechazado' | 'sin_perfil';
+  motivo: string | null;
 }
 
 export interface FacturaGuardada {
@@ -86,6 +108,9 @@ export interface FacturaGuardada {
   serial_maquina_fiscal: string | null;
   tipo_documento: TipoDocumentoFiscal;
   fecha_emision: string;
+  cliente_nombre?: string | null;
+  cliente_documento?: string | null;
+  estado_titularidad?: string;
   categoria_slug: RubroGasto;
   monto_exento: string;
   base_imponible_16: string;
@@ -214,6 +239,177 @@ export function normalizeRifClient(raw: string): string {
     return `${alnum[0]}-${alnum.slice(1, 9)}-${alnum[9]}`;
   }
   return raw.trim().toUpperCase();
+}
+
+const NAME_STOPWORDS = new Set(['DE', 'DEL', 'LA', 'LAS', 'EL', 'LOS', 'Y', 'VDA', 'MC']);
+const GENERIC_BUYER_REGEX =
+  /\b(?:CONSUMIDOR\s+FINAL|CLIENTE\s+GENERICO|SIN\s+NOMBRE|CONTADO|NO\s+CONTRIBUYENTE|TIENDA\s+\d+\s+CAJA\s+\d+|AUTOPAGO)\b/i;
+
+export function computePersonalRifClient(
+  tipoDocumento: string,
+  cedulaRaw: string
+): { cedulaBase: string; rifFiscal: string } | null {
+  const letra = (tipoDocumento || 'V').trim().toUpperCase();
+  if (!(letra in RIF_MOD11_PREFIX)) return null;
+  const digits = (cedulaRaw || '').replace(/\D/g, '');
+  if (digits.length < 5 || digits.length > 9) return null;
+  const body8 = digits.length === 9 ? digits.slice(0, 8) : digits.padStart(8, '0');
+  const cedulaBase = body8.replace(/^0+/, '') || '0';
+  let sum = RIF_MOD11_PREFIX[letra] ?? 0;
+  for (let i = 0; i < 8; i += 1) {
+    sum += Number(body8[i]) * RIF_MOD11_WEIGHTS[i];
+  }
+  let digito = 11 - (sum % 11);
+  if (digito >= 10) digito = 0;
+  return {
+    cedulaBase,
+    rifFiscal: `${letra}-${body8}-${digito}`
+  };
+}
+
+function extractBuyerDocumentRootClient(
+  rawDoc: string | null | undefined,
+  defaultTipo = 'V'
+): { letra: string | null; root: string | null } {
+  if (!rawDoc || !rawDoc.trim()) return { letra: null, root: null };
+  let cleaned = rawDoc.trim().toUpperCase();
+  if (cleaned.length > 0 && '¥UY'.includes(cleaned[0])) {
+    cleaned = `V${cleaned.slice(1)}`;
+  }
+  const letterMatch = cleaned.match(/[VEJGP]/);
+  const letra = letterMatch ? letterMatch[0] : defaultTipo.toUpperCase();
+  const digits = cleaned.replace(/\D/g, '');
+  if (!digits) return { letra: null, root: null };
+  if (digits.length < 6 || digits.length > 9) {
+    return { letra: 'INVALID', root: digits };
+  }
+  const hasExplicitHyphenCheck = /-\s*\d$/.test(cleaned) && digits.length === 9;
+  const root =
+    digits.length === 9 || hasExplicitHyphenCheck
+      ? digits.slice(0, 8).replace(/^0+/, '') || '0'
+      : digits.replace(/^0+/, '') || '0';
+  return { letra, root };
+}
+
+function normalizeNameTokensClient(text: string | null | undefined): string[] {
+  if (!text) return [];
+  const ascii = text
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase();
+  const words = ascii.match(/[A-Z]{2,}/g) ?? [];
+  return words.filter((w) => !NAME_STOPWORDS.has(w));
+}
+
+function levenshteinSimilarityClient(a: string, b: string): number {
+  if (a === b) return 1;
+  if (!a || !b) return 0;
+  const cols = b.length + 1;
+  const dist = Array.from({ length: cols }, (_, idx) => idx);
+  for (let i = 1; i <= a.length; i += 1) {
+    let prev = dist[0];
+    dist[0] = i;
+    for (let j = 1; j <= b.length; j += 1) {
+      const temp = dist[j];
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dist[j] = Math.min(dist[j] + 1, dist[j - 1] + 1, prev + cost);
+      prev = temp;
+    }
+  }
+  return 1 - dist[b.length] / Math.max(a.length, b.length);
+}
+
+export function evaluarTitularidadCliente(
+  factura: Pick<FacturaExtraida, 'cliente_nombre' | 'cliente_documento'>,
+  usuarioActivo: UsuarioPerfil | null
+): EvaluacionTitularidadLocal {
+  if (!usuarioActivo) {
+    return {
+      esValida: false,
+      estado: 'sin_perfil',
+      motivo:
+        'Debes registrar o seleccionar un Usuario Contribuyente (Nombre y Cédula) para validar la titularidad del IVA.'
+    };
+  }
+
+  const nombreRaw = (factura.cliente_nombre ?? '').trim();
+  const docRaw = (factura.cliente_documento ?? '').trim();
+
+  if (GENERIC_BUYER_REGEX.test(nombreRaw)) {
+    return {
+      esValida: false,
+      estado: 'rechazado',
+      motivo: `Factura emitida a consumidor genérico ('${nombreRaw}'). Según SENIAT SNAT/2011/00071 debe figurar tu Nombre y Cédula/RIF para ser aceptada.`
+    };
+  }
+
+  if (!docRaw) {
+    return {
+      esValida: false,
+      estado: 'rechazado',
+      motivo:
+        'La factura no presenta Cédula ni RIF del comprador. No se acepta para el cálculo de IVA del usuario activo.'
+    };
+  }
+
+  const { letra: tLetra, root: tRoot } = extractBuyerDocumentRootClient(
+    docRaw,
+    usuarioActivo.tipo_documento
+  );
+  const uRoot = usuarioActivo.cedula_base.replace(/\D/g, '').replace(/^0+/, '') || '0';
+  const uLetra = usuarioActivo.tipo_documento.trim().toUpperCase();
+
+  if (tLetra === 'INVALID' || !tRoot || tLetra !== uLetra || tRoot !== uRoot) {
+    return {
+      esValida: false,
+      estado: 'rechazado',
+      motivo: `La Cédula/RIF del comprador en la factura ('${docRaw}') NO coincide con el usuario activo (${uLetra}-${uRoot}). Factura rechazada.`
+    };
+  }
+
+  if (!nombreRaw) {
+    return {
+      esValida: false,
+      estado: 'rechazado',
+      motivo:
+        'La factura tiene tu Cédula pero no tiene Nombre/Razón Social del comprador impreso.'
+    };
+  }
+
+  const userTokens = normalizeNameTokensClient(usuarioActivo.nombre_completo);
+  const ticketTokens = normalizeNameTokensClient(nombreRaw);
+  if (ticketTokens.length === 0) {
+    return {
+      esValida: false,
+      estado: 'rechazado',
+      motivo: 'El nombre del comprador en la factura es ilegible o vacío.'
+    };
+  }
+
+  let matched = false;
+  for (const tTok of ticketTokens) {
+    for (const uTok of userTokens) {
+      if (levenshteinSimilarityClient(tTok, uTok) >= 0.78) {
+        matched = true;
+        break;
+      }
+    }
+    if (matched) break;
+  }
+
+  if (!matched) {
+    return {
+      esValida: false,
+      estado: 'rechazado',
+      motivo: `El nombre impreso en la factura ('${nombreRaw}') NO coincide con el titular activo ('${usuarioActivo.nombre_completo}'). Factura rechazada.`
+    };
+  }
+
+  return {
+    esValida: true,
+    estado: 'verificado',
+    motivo: null
+  };
 }
 
 /**

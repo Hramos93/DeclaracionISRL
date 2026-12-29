@@ -9,7 +9,7 @@ from app.core.security import (
     inspect_magic_bytes,
     transcode_heic_to_jpeg_if_needed,
 )
-from app.db.repository import FactuVERepository
+from app.db.repository import FactuVERepository, OwnershipMismatchError
 from app.schemas.factura import (
     DashboardMensualResponse,
     EstadoFactura,
@@ -26,6 +26,10 @@ from app.schemas.factura import (
     quantize_money,
 )
 from app.services.bcv_service import BcvRateService
+from app.services.identity_matcher import (
+    TitularidadEvaluation,
+    evaluate_buyer_ownership,
+)
 from app.services.ocr.extractor import InvoiceExtractorProvider
 from app.services.ocr.qr_seniat_service import (
     parse_seniat_qr_to_factura,
@@ -56,6 +60,43 @@ class FacturaApplicationService:
         self.bcv_service = bcv_service or BcvRateService(repo)
         self.max_upload_bytes = max_upload_bytes
 
+    def _evaluate_for_owner(
+        self,
+        *,
+        owner_id: str,
+        factura: FacturaExtraida,
+        is_demo: bool = False,
+    ) -> tuple[FacturaExtraida, TitularidadEvaluation]:
+        user = self.repo.get_usuario(owner_id)
+        if user is None:
+            return (
+                factura,
+                TitularidadEvaluation(
+                    es_valido=True,
+                    estado="verificado",
+                    motivo=None,
+                    documento_normalizado=factura.cliente_documento,
+                ),
+            )
+
+        target_factura = factura
+        if is_demo and not factura.cliente_documento and not factura.cliente_nombre:
+            target_factura = factura.model_copy(
+                update={
+                    "cliente_nombre": user["nombre_completo"],
+                    "cliente_documento": user["rif_fiscal"],
+                }
+            )
+
+        evaluation = evaluate_buyer_ownership(
+            user_nombre_completo=user["nombre_completo"],
+            user_tipo_doc=user["tipo_documento"],
+            user_cedula_base=user["cedula_base"],
+            ticket_cliente_doc=target_factura.cliente_documento,
+            ticket_cliente_nombre=target_factura.cliente_nombre,
+        )
+        return target_factura, evaluation
+
     def extract_and_stage(
         self,
         *,
@@ -82,6 +123,13 @@ class FacturaApplicationService:
         if extracted.estado == EstadoFactura.CONFIRMADA:
             extracted = extracted.model_copy(update={"estado": EstadoFactura.REVISAR})
 
+        is_demo = filename_hint.lower().startswith("__demo_")
+        extracted, eval_tit = self._evaluate_for_owner(
+            owner_id=owner_id,
+            factura=extracted,
+            is_demo=is_demo,
+        )
+
         tasa_status = self.bcv_service.get_status_for_date(extracted.fecha_emision)
         tasa = tasa_status.tasa or self.repo.resolve_tasa_bcv(extracted.fecha_emision)
         total_usd = quantize_money(extracted.total_bs / tasa.usd_bs)
@@ -92,7 +140,7 @@ class FacturaApplicationService:
 
         motor_usado = (
             "demo_simulado"
-            if filename_hint.lower().startswith("__demo_")
+            if is_demo
             else getattr(self.extractor, "provider_name", "ocr_local")
         )
 
@@ -109,6 +157,9 @@ class FacturaApplicationService:
             iva_deducible_usd_sugerido=iva_usd,
             posible_duplicada=duplicada,
             motor_ocr_usado=motor_usado,
+            titularidad_valida=eval_tit.es_valido,
+            estado_titularidad=eval_tit.estado,
+            motivo_titularidad=eval_tit.motivo,
         )
 
     def extract_from_qr_payload(
@@ -123,6 +174,10 @@ class FacturaApplicationService:
             owner_id=owner_id,
             mime_type=mime_type,
             sha256=sha256,
+        )
+
+        extracted, eval_tit = self._evaluate_for_owner(
+            owner_id=owner_id, factura=extracted, is_demo=False
         )
 
         tasa_status = self.bcv_service.get_status_for_date(extracted.fecha_emision)
@@ -146,6 +201,9 @@ class FacturaApplicationService:
             iva_deducible_usd_sugerido=iva_usd,
             posible_duplicada=duplicada,
             motor_ocr_usado="qr_seniat_digital",
+            titularidad_valida=eval_tit.es_valido,
+            estado_titularidad=eval_tit.estado,
+            motivo_titularidad=eval_tit.motivo,
         )
 
     def read_staged_preview(self, staged_token: str) -> tuple[bytes, str]:
@@ -155,6 +213,10 @@ class FacturaApplicationService:
             mime_type, _ = inspect_magic_bytes(raw, max_bytes=self.max_upload_bytes)
             return raw, mime_type
         return raw, meta[0]
+
+    def discard_staged_upload(self, *, owner_id: str, staged_token: str) -> None:
+        self.storage.delete_staged(staged_token)
+        self.repo.delete_staged_meta(staged_token)
 
     def save_from_staged_or_bytes(
         self,
@@ -166,6 +228,14 @@ class FacturaApplicationService:
         tasa_bcv_override: Optional[Decimal] = None,
     ) -> FacturaGuardada:
         validated = FacturaExtraida.model_validate(factura.model_dump())
+        _, eval_tit = self._evaluate_for_owner(
+            owner_id=owner_id, factura=validated, is_demo=False
+        )
+        if not eval_tit.es_valido:
+            raise OwnershipMismatchError(
+                eval_tit.motivo
+                or "Factura rechazada: el Nombre y la Cédula/RIF del comprador no coinciden con el usuario activo."
+            )
 
         already_promoted = False
         if staged_token:
@@ -249,6 +319,14 @@ class FacturaApplicationService:
         tasa_bcv_override: Optional[Decimal] = None,
     ) -> FacturaGuardada:
         validated = FacturaExtraida.model_validate(factura.model_dump())
+        _, eval_tit = self._evaluate_for_owner(
+            owner_id=owner_id, factura=validated, is_demo=False
+        )
+        if not eval_tit.es_valido:
+            raise OwnershipMismatchError(
+                eval_tit.motivo
+                or "Factura rechazada: el Nombre y la Cédula/RIF del comprador no coinciden con el usuario activo."
+            )
         current = self.repo.get_factura(owner_id, factura_id)
         tasa = self._resolve_or_override_tasa(validated.fecha_emision, tasa_bcv_override)
 

@@ -4,6 +4,19 @@
 PRAGMA foreign_keys = ON;
 PRAGMA journal_mode = WAL;
 
+-- 0. USUARIOS (Perfiles de Contribuyentes Titulares del IVA Deducible)
+CREATE TABLE IF NOT EXISTS usuarios (
+    id                  TEXT PRIMARY KEY,
+    nombre_completo     TEXT NOT NULL,
+    tipo_documento      TEXT NOT NULL CHECK (tipo_documento IN ('V', 'E', 'J', 'G', 'P')),
+    cedula_base         TEXT NOT NULL,
+    rif_fiscal          TEXT NOT NULL,
+    pin_pbkdf2_hash     TEXT,
+    es_principal        INTEGER NOT NULL DEFAULT 0 CHECK (es_principal IN (0, 1)),
+    created_at          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    CONSTRAINT uq_usuario_documento UNIQUE (tipo_documento, cedula_base)
+);
+
 -- 1. CATEGORIAS
 CREATE TABLE IF NOT EXISTS categorias (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -81,6 +94,10 @@ CREATE TABLE IF NOT EXISTS facturas (
 
     estado                  TEXT NOT NULL DEFAULT 'revisar'
                             CHECK (estado IN ('revisar', 'confirmada', 'descartada')),
+    cliente_documento       TEXT,
+    cliente_nombre          TEXT,
+    estado_titularidad      TEXT NOT NULL DEFAULT 'verificado'
+                            CHECK (estado_titularidad IN ('verificado', 'pendiente', 'rechazado')),
     diferencia_cuadre_bs    NUMERIC NOT NULL DEFAULT 0.00,
     confianza_ocr           NUMERIC NOT NULL DEFAULT 1.00,
     motivos_revision        TEXT NOT NULL DEFAULT '[]',

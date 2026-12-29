@@ -42,7 +42,12 @@ class SupabaseCloudStorageProvider(ReceiptStorageProvider):
 
     def promote_staged(self, staged_token: str, final_key: str) -> str:
         payload = self.read_staged(staged_token)
-        return self.save_receipt(final_key, payload, "application/octet-stream")
+        saved_key = self.save_receipt(final_key, payload, "application/octet-stream")
+        self._local_stage.delete_staged(staged_token)
+        return saved_key
+
+    def delete_staged(self, staged_token: str) -> None:
+        self._local_stage.delete_staged(staged_token)
 
     def save_receipt(self, final_key: str, payload: bytes, mime_type: str) -> str:
         clean_key = Path(final_key).name

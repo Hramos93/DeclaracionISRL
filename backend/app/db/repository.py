@@ -23,6 +23,7 @@ from app.schemas.factura import (
     quantize_money,
     verify_rif_modulo11,
 )
+from app.services.identity_matcher import compute_personal_rif, hash_user_pin
 
 SQL_INIT_PATH = Path(__file__).resolve().parents[2] / "db" / "001_init_sqlite.sql"
 
@@ -33,6 +34,18 @@ class DuplicateInvoiceError(ValueError):
 
 class InvoiceNotFoundError(LookupError):
     """Factura no encontrada para el propietario actual."""
+
+
+class OwnershipMismatchError(ValueError):
+    """Factura rechazada porque el Nombre o Cédula/RIF del comprador no coincide con el usuario activo."""
+
+
+class DuplicateUserError(ValueError):
+    """Ya existe un perfil de contribuyente registrado con esa misma Cédula/RIF."""
+
+
+class UserNotFoundError(LookupError):
+    """Perfil de usuario contribuyente no encontrado."""
 
 
 class FactuVERepository:
@@ -85,6 +98,7 @@ class FactuVERepository:
         try:
             self._migrate_legacy_facturas_schema_if_needed(conn, ddl)
             conn.executescript(ddl)
+            self._migrate_buyer_columns_if_needed(conn)
             self._heal_broken_items_fk_if_needed(conn)
             conn.execute("PRAGMA foreign_keys = ON;")
             # Limpia semillas antiguas de demostración (< 100 Bs.) que no estén referenciadas por facturas
@@ -163,6 +177,33 @@ class FactuVERepository:
             conn.execute("PRAGMA legacy_alter_table = OFF;")
             conn.execute("PRAGMA foreign_keys = ON;")
         conn.commit()
+
+    @staticmethod
+    def _migrate_buyer_columns_if_needed(conn: Any) -> None:
+        """
+        Migración aditiva segura (sin RENAME TABLE) para añadir columnas de titularidad
+        del comprador en bases SQLite existentes.
+        """
+        row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='facturas'"
+        ).fetchone()
+        if row is None or not row["sql"]:
+            return
+        table_sql = str(row["sql"])
+        altered = False
+        if "cliente_documento" not in table_sql:
+            conn.execute("ALTER TABLE facturas ADD COLUMN cliente_documento TEXT;")
+            altered = True
+        if "cliente_nombre" not in table_sql:
+            conn.execute("ALTER TABLE facturas ADD COLUMN cliente_nombre TEXT;")
+            altered = True
+        if "estado_titularidad" not in table_sql:
+            conn.execute(
+                "ALTER TABLE facturas ADD COLUMN estado_titularidad TEXT NOT NULL DEFAULT 'verificado';"
+            )
+            altered = True
+        if altered:
+            conn.commit()
 
     @staticmethod
     def _heal_broken_items_fk_if_needed(conn: Any) -> None:
@@ -257,6 +298,138 @@ class FactuVERepository:
             conn.commit()
         finally:
             self._close_if_ephemeral(conn)
+
+    # ------------------------------------------------------------------
+    # Usuarios Contribuyentes (Titularidad Fiscal del IVA)
+    # ------------------------------------------------------------------
+    def create_usuario(
+        self,
+        *,
+        nombre_completo: str,
+        tipo_documento: str,
+        cedula: str,
+        pin: Optional[str] = None,
+    ) -> dict[str, Any]:
+        nombre_limpio = " ".join(nombre_completo.strip().split())
+        if len(nombre_limpio) < 3:
+            raise ValueError("El nombre completo debe tener al menos 3 caracteres.")
+
+        letra = tipo_documento.strip().upper()
+        cedula_base, rif_fiscal = compute_personal_rif(letra, cedula)
+        pin_hash = hash_user_pin(pin) if pin and pin.strip() else None
+        user_id = f"usr_{uuid.uuid4().hex[:16]}"
+
+        conn = self._connect()
+        try:
+            existing_count_row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM usuarios"
+            ).fetchone()
+            is_first_user = int(existing_count_row["cnt"]) == 0 if existing_count_row else True
+            es_principal = 1 if is_first_user else 0
+
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO usuarios (
+                        id, nombre_completo, tipo_documento, cedula_base,
+                        rif_fiscal, pin_pbkdf2_hash, es_principal
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        user_id,
+                        nombre_limpio,
+                        letra,
+                        cedula_base,
+                        rif_fiscal,
+                        pin_hash,
+                        es_principal,
+                    ),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise DuplicateUserError(
+                    f"Ya existe un contribuyente registrado con documento {letra}-{cedula_base}."
+                ) from exc
+
+            # Si es el primer contribuyente creado, adopta facturas locales previas sin dueño personalizado
+            if is_first_user:
+                conn.execute(
+                    """
+                    UPDATE facturas
+                    SET owner_id = ?
+                    WHERE owner_id IN ('owner-principal-ve', 'local-owner')
+                    """,
+                    (user_id,),
+                )
+
+            conn.commit()
+        finally:
+            self._close_if_ephemeral(conn)
+
+        created = self.get_usuario(user_id)
+        if created is None:
+            raise RuntimeError("No fue posible recuperar el perfil de usuario recién creado.")
+        return created
+
+    def list_usuarios(self) -> list[dict[str, Any]]:
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                """
+                SELECT id, nombre_completo, tipo_documento, cedula_base,
+                       rif_fiscal, pin_pbkdf2_hash, es_principal, created_at
+                FROM usuarios
+                ORDER BY es_principal DESC, created_at ASC
+                """
+            ).fetchall()
+            return [self._row_to_usuario(r) for r in rows]
+        finally:
+            self._close_if_ephemeral(conn)
+
+    def get_usuario(self, user_id: str) -> Optional[dict[str, Any]]:
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                """
+                SELECT id, nombre_completo, tipo_documento, cedula_base,
+                       rif_fiscal, pin_pbkdf2_hash, es_principal, created_at
+                FROM usuarios
+                WHERE id = ?
+                LIMIT 1
+                """,
+                (user_id,),
+            ).fetchone()
+            return self._row_to_usuario(row) if row else None
+        finally:
+            self._close_if_ephemeral(conn)
+
+    def get_principal_usuario(self) -> Optional[dict[str, Any]]:
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                """
+                SELECT id, nombre_completo, tipo_documento, cedula_base,
+                       rif_fiscal, pin_pbkdf2_hash, es_principal, created_at
+                FROM usuarios
+                ORDER BY es_principal DESC, created_at ASC
+                LIMIT 1
+                """
+            ).fetchone()
+            return self._row_to_usuario(row) if row else None
+        finally:
+            self._close_if_ephemeral(conn)
+
+    @staticmethod
+    def _row_to_usuario(row: Any) -> dict[str, Any]:
+        return {
+            "id": str(row["id"]),
+            "nombre_completo": str(row["nombre_completo"]),
+            "tipo_documento": str(row["tipo_documento"]),
+            "cedula_base": str(row["cedula_base"]),
+            "rif_fiscal": str(row["rif_fiscal"]),
+            "pin_pbkdf2_hash": str(row["pin_pbkdf2_hash"]) if row["pin_pbkdf2_hash"] else None,
+            "tiene_pin": bool(row["pin_pbkdf2_hash"]),
+            "es_principal": bool(int(row["es_principal"])),
+        }
 
     # ------------------------------------------------------------------
     # Rate Limiting Persistente (SEC-02: solo SHA-256 de IP, jamás IP en claro)
@@ -613,7 +786,8 @@ class FactuVERepository:
                         base_igtf_bs, igtf_3_bs, fecha_tasa_bcv, tasa_bcv_aplicada,
                         total_usd_bcv, iva_deducible_usd_bcv, comprobante_storage_key,
                         comprobante_mime_type, comprobante_sha256, qr_payload_json,
-                        estado, diferencia_cuadre_bs, confianza_ocr, motivos_revision
+                        estado, cliente_documento, cliente_nombre, estado_titularidad,
+                        diferencia_cuadre_bs, confianza_ocr, motivos_revision
                     ) VALUES (
                         ?, ?, ?, ?, ?,
                         ?, ?, ?,
@@ -623,7 +797,8 @@ class FactuVERepository:
                         ?, ?, ?, ?,
                         ?, ?, ?,
                         ?, ?, ?,
-                        ?, ?, ?, ?
+                        ?, ?, ?, ?,
+                        ?, ?, ?
                     )
                     """,
                     (
@@ -656,6 +831,9 @@ class FactuVERepository:
                         sha256,
                         factura.qr_fiscal.model_dump_json() if factura.qr_fiscal else None,
                         factura.estado.value,
+                        factura.cliente_documento,
+                        factura.cliente_nombre,
+                        "verificado",
                         str(quantize_money(factura.diferencia_cuadre_bs)),
                         str(quantize_money(factura.confianza_ocr)),
                         json.dumps(factura.motivos_revision, ensure_ascii=False),
@@ -732,6 +910,9 @@ class FactuVERepository:
                     iva_deducible_usd_bcv = ?,
                     comprobante_storage_key = ?,
                     estado = ?,
+                    cliente_documento = ?,
+                    cliente_nombre = ?,
+                    estado_titularidad = ?,
                     diferencia_cuadre_bs = ?,
                     motivos_revision = ?,
                     updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
@@ -762,6 +943,9 @@ class FactuVERepository:
                     str(quantize_money(iva_usd)),
                     final_key,
                     factura.estado.value,
+                    factura.cliente_documento,
+                    factura.cliente_nombre,
+                    "verificado",
                     str(quantize_money(factura.diferencia_cuadre_bs)),
                     json.dumps(factura.motivos_revision, ensure_ascii=False),
                     factura_id,
@@ -933,6 +1117,17 @@ class FactuVERepository:
             serial_maquina_fiscal=row["serial_maquina_fiscal"],
             tipo_documento=TipoDocumentoFiscal(row["tipo_documento"]),
             fecha_emision=date.fromisoformat(row["fecha_emision"]),
+            cliente_nombre=(
+                row["cliente_nombre"] if "cliente_nombre" in row.keys() else None
+            ),
+            cliente_documento=(
+                row["cliente_documento"] if "cliente_documento" in row.keys() else None
+            ),
+            estado_titularidad=(
+                str(row["estado_titularidad"])
+                if "estado_titularidad" in row.keys() and row["estado_titularidad"]
+                else "verificado"
+            ),
             categoria_slug=RubroGasto(row["categoria_slug"]),
             monto_exento=quantize_money(Decimal(str(row["monto_exento"]))),
             base_imponible_16=quantize_money(Decimal(str(row["base_imponible_16"]))),

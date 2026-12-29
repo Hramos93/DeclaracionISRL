@@ -1,13 +1,18 @@
 import { useCallback, useEffect, useState } from 'react';
 import { PinLoginView } from './components/auth/PinLoginView';
 import { MobileShell, type ActiveTab } from './components/layout/MobileShell';
+import { PerfilContribuyenteModal } from './components/user/PerfilContribuyenteModal';
 import {
+  activarUsuario,
+  createUsuario,
   deleteFactura,
+  discardStagedReceipt,
   extractReceiptFile,
   fetchAuthStatus,
   fetchDashboardMensual,
   fetchFacturas,
   fetchTasaBcvStatus,
+  fetchUsuarios,
   getReceiptPreviewUrl,
   loginWithPin,
   logoutSession,
@@ -26,7 +31,8 @@ import type {
   EstadoFactura,
   FacturaExtraida,
   FacturaGuardada,
-  RubroGasto
+  RubroGasto,
+  UsuarioPerfil
 } from './types/factura';
 import { CapturaView } from './views/CapturaView';
 import { DashboardMensualView } from './views/DashboardMensualView';
@@ -45,6 +51,13 @@ export function App() {
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
   const [offlineQueuedCount, setOfflineQueuedCount] = useState<number>(0);
+
+  // Perfiles de Contribuyentes Titulares del IVA
+  const [usuarios, setUsuarios] = useState<UsuarioPerfil[]>([]);
+  const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
+  const [isUserBusy, setIsUserBusy] = useState(false);
+  const [userModalError, setUserModalError] = useState<string | null>(null);
+  const activeUser = usuarios.find((u) => u.activo_en_sesion) ?? usuarios[0] ?? null;
 
   // Estado de extracción / revisión asistida
   const [isExtracting, setIsExtracting] = useState(false);
@@ -146,11 +159,24 @@ export function App() {
     };
   }, [refreshOfflineCount]);
 
+  const loadUsuariosData = useCallback(async () => {
+    try {
+      const list = await fetchUsuarios();
+      setUsuarios(list);
+      if (list.length === 0) {
+        setIsProfileModalOpen(true);
+      }
+    } catch {
+      // Silencioso si el backend local aún no está iniciado
+    }
+  }, []);
+
   useEffect(() => {
     if (authenticated) {
+      void loadUsuariosData();
       void loadDashboardData();
     }
-  }, [authenticated, loadDashboardData]);
+  }, [authenticated, loadUsuariosData, loadDashboardData]);
 
   // Verifica en SQLite si la fecha de emisión de la factura en revisión ya tiene tasa BCV
   const draftFechaEmision = draft?.fecha_emision;
@@ -320,6 +346,72 @@ export function App() {
     setAuthenticated(false);
   };
 
+  const handleCreateUsuario = async (params: {
+    nombre_completo: string;
+    tipo_documento: string;
+    cedula: string;
+    pin?: string;
+  }) => {
+    setIsUserBusy(true);
+    setUserModalError(null);
+    try {
+      const created = await createUsuario(params);
+      await loadUsuariosData();
+      await loadDashboardData();
+      setIsProfileModalOpen(false);
+      setStatusToast(
+        `👤 Contribuyente activo: ${created.nombre_completo} (${created.rif_fiscal}).`
+      );
+    } catch (err) {
+      setUserModalError(
+        err instanceof Error ? err.message : 'No se pudo crear el perfil de contribuyente.'
+      );
+      throw err;
+    } finally {
+      setIsUserBusy(false);
+    }
+  };
+
+  const handleSwitchUsuario = async (userId: string, pin?: string) => {
+    setIsUserBusy(true);
+    setUserModalError(null);
+    try {
+      const activated = await activarUsuario({ userId, pin });
+      setDraft(null);
+      setEditingId(null);
+      setStagedToken(undefined);
+      await loadUsuariosData();
+      await loadDashboardData();
+      setIsProfileModalOpen(false);
+      setStatusToast(
+        `👤 Sesión cambiada a ${activated.nombre_completo} (${activated.rif_fiscal}).`
+      );
+    } catch (err) {
+      setUserModalError(
+        err instanceof Error ? err.message : 'No se pudo activar el perfil seleccionado.'
+      );
+      throw err;
+    } finally {
+      setIsUserBusy(false);
+    }
+  };
+
+  const handleDiscardDraft = async () => {
+    if (stagedToken) {
+      try {
+        await discardStagedReceipt(stagedToken);
+      } catch {
+        // Limpieza best-effort del archivo temporal _staged
+      }
+    }
+    setDraft(null);
+    setEditingId(null);
+    setStagedToken(undefined);
+    setSaveError(null);
+    setStatusToast('🗑️ Factura no aceptada descartada y eliminada de la bandeja temporal.');
+    setActiveTab('captura');
+  };
+
   const handleSubmitFactura = async (targetEstado: EstadoFactura) => {
     if (!draft) return;
     setIsSaving(true);
@@ -381,6 +473,8 @@ export function App() {
       serial_maquina_fiscal: f.serial_maquina_fiscal,
       tipo_documento: f.tipo_documento,
       fecha_emision: f.fecha_emision,
+      cliente_nombre: f.cliente_nombre ?? null,
+      cliente_documento: f.cliente_documento ?? null,
       categoria_slug: f.categoria_slug,
       items: f.items,
       monto_exento: f.monto_exento,
@@ -432,6 +526,11 @@ export function App() {
       isOnline={isOnline}
       authRequired={authRequired}
       onLogout={() => void handleLogout()}
+      activeUser={activeUser}
+      onOpenProfileModal={() => {
+        setUserModalError(null);
+        setIsProfileModalOpen(true);
+      }}
     >
       {statusToast && (
         <div
@@ -477,6 +576,12 @@ export function App() {
           posibleDuplicada={posibleDuplicada}
           isSaving={isSaving}
           saveError={saveError}
+          activeUser={activeUser}
+          onOpenProfileModal={() => {
+            setUserModalError(null);
+            setIsProfileModalOpen(true);
+          }}
+          onDiscardDraft={handleDiscardDraft}
           onChangeDraft={setDraft}
           onChangeTasaBcv={setTasaBcv}
           onRefreshTasaBcv={handleRefreshTasaForDate}
@@ -508,6 +613,17 @@ export function App() {
           onDeleteFactura={handleDeleteExisting}
         />
       )}
+
+      <PerfilContribuyenteModal
+        isOpen={isProfileModalOpen}
+        usuarios={usuarios}
+        activeUser={activeUser}
+        isBusy={isUserBusy}
+        errorMessage={userModalError}
+        onClose={() => setIsProfileModalOpen(false)}
+        onCreateUser={handleCreateUsuario}
+        onSwitchUser={handleSwitchUsuario}
+      />
     </MobileShell>
   );
 }

@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import type { UsuarioPerfil } from '../../types/factura';
 
 export type ActiveTab = 'captura' | 'revision' | 'dashboard';
 
@@ -11,6 +12,8 @@ interface MobileShellProps {
   isOnline?: boolean;
   authRequired?: boolean;
   onLogout?: () => void;
+  activeUser?: UsuarioPerfil | null;
+  onOpenProfileModal?: () => void;
   children: ReactNode;
 }
 
@@ -23,8 +26,13 @@ export function MobileShell({
   isOnline = true,
   authRequired = false,
   onLogout,
+  activeUser = null,
+  onOpenProfileModal,
   children
 }: MobileShellProps) {
+  const shortUserName = activeUser
+    ? activeUser.nombre_completo.trim().split(/\s+/)[0]
+    : null;
   return (
     <div className="min-h-dvh flex flex-col bg-slate-50 text-slate-900">
       <header className="sticky top-0 z-30 border-b border-slate-800 bg-slate-900 text-white shadow-sm">
@@ -46,7 +54,27 @@ export function MobileShell({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {onOpenProfileModal && (
+              <button
+                type="button"
+                onClick={onOpenProfileModal}
+                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold border transition ${
+                  activeUser
+                    ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                    : 'border-amber-400/60 bg-amber-400/20 text-amber-100 hover:bg-amber-400/30'
+                }`}
+              >
+                <span aria-hidden="true">👤</span>
+                {activeUser ? (
+                  <span>
+                    {shortUserName} • {activeUser.tipo_documento}-{activeUser.cedula_base}
+                  </span>
+                ) : (
+                  <span>Registrar Contribuyente</span>
+                )}
+              </button>
+            )}
             {!isOnline && (
               <span className="rounded-full bg-rose-500/20 px-2.5 py-1 text-[11px] font-bold text-rose-200 border border-rose-400/40">
                 📴 Sin señal

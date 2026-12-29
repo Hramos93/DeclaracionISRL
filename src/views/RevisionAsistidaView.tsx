@@ -3,6 +3,7 @@ import { CuadreBadge } from '../components/ui/CuadreBadge';
 import {
   RUBRO_LABELS,
   evaluarCuadreFiscal,
+  evaluarTitularidadCliente,
   formatCentavos,
   normalizeRifClient,
   parseToCentavos,
@@ -11,7 +12,8 @@ import {
   type FacturaItem,
   type RubroGasto,
   type TipoAlicuotaItem,
-  type TipoDocumentoFiscal
+  type TipoDocumentoFiscal,
+  type UsuarioPerfil
 } from '../types/factura';
 
 interface RevisionAsistidaViewProps {
@@ -27,6 +29,9 @@ interface RevisionAsistidaViewProps {
   posibleDuplicada: boolean;
   isSaving: boolean;
   saveError: string | null;
+  activeUser: UsuarioPerfil | null;
+  onOpenProfileModal: () => void;
+  onDiscardDraft: () => Promise<void>;
   onChangeDraft: (updated: FacturaExtraida) => void;
   onChangeTasaBcv: (tasa: string) => void;
   onRefreshTasaBcv: (fechaIso: string) => Promise<void>;
@@ -47,6 +52,9 @@ export function RevisionAsistidaView({
   posibleDuplicada,
   isSaving,
   saveError,
+  activeUser,
+  onOpenProfileModal,
+  onDiscardDraft,
   onChangeDraft,
   onChangeTasaBcv,
   onRefreshTasaBcv,
@@ -54,12 +62,18 @@ export function RevisionAsistidaView({
   onBackToCapture
 }: RevisionAsistidaViewProps) {
   const formHeadingId = useId();
+  const titularidadHintId = useId();
   const [zoomed, setZoomed] = useState(false);
   const [rotationDeg, setRotationDeg] = useState(0);
 
   const evaluacion = useMemo(
     () => (draft ? evaluarCuadreFiscal(draft) : null),
     [draft]
+  );
+
+  const titularidad = useMemo(
+    () => (draft ? evaluarTitularidadCliente(draft, activeUser) : null),
+    [draft, activeUser]
   );
 
   const equivalentesUsd = useMemo(() => {
@@ -106,7 +120,7 @@ export function RevisionAsistidaView({
     };
   }, [draft]);
 
-  if (!draft || !evaluacion) {
+  if (!draft || !evaluacion || !titularidad) {
     return (
       <section className="rounded-2xl border border-slate-200 bg-white p-6 text-center shadow-xs">
         <h2 className="text-lg font-bold text-slate-900">Sin comprobante en revisión</h2>
@@ -172,6 +186,7 @@ export function RevisionAsistidaView({
 
   const handleFormSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (!titularidad.esValida) return;
     const targetEstado: EstadoFactura = evaluacion.esCuadreValido ? 'confirmada' : 'revisar';
     await onSubmitFactura(targetEstado);
   };
@@ -203,6 +218,60 @@ export function RevisionAsistidaView({
       </div>
 
       <CuadreBadge evaluacion={evaluacion} />
+
+      {titularidad.esValida && activeUser ? (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-300 bg-emerald-50/90 px-4 py-3 text-xs text-emerald-950"
+        >
+          <div>
+            <strong className="font-bold">🛡️ Titularidad Verificada del Contribuyente:</strong>{' '}
+            Factura emitida a <strong>{draft.cliente_nombre}</strong> (
+            <span className="font-mono">{draft.cliente_documento}</span>) — coincide con{' '}
+            <strong>{activeUser.nombre_completo}</strong> (
+            <span className="font-mono">{activeUser.rif_fiscal}</span>).
+          </div>
+          <span className="rounded-full bg-emerald-700 px-2.5 py-0.5 text-[11px] font-bold text-white">
+            Titular Válido
+          </span>
+        </div>
+      ) : (
+        <div
+          role="alert"
+          className="rounded-2xl border-2 border-red-400 bg-red-50 p-4 text-xs text-red-950 shadow-xs"
+        >
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="space-y-1">
+              <p className="text-sm font-extrabold text-red-900">
+                🛑 Factura No Aceptada por Titularidad Fiscal
+              </p>
+              <p className="font-medium text-red-900">{titularidad.motivo}</p>
+              <p className="text-[11px] text-red-800">
+                Si el ticket físico sí tiene tu Nombre y Cédula impresos pero el OCR confundió una
+                letra o número, corrígelo abajo mirando la foto. Si la factura fue emitida sin tus
+                datos o a otra persona, descártala.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={onOpenProfileModal}
+                className="rounded-xl border border-red-300 bg-white px-3 py-2 text-xs font-bold text-red-900 hover:bg-red-100"
+              >
+                👤 {activeUser ? 'Cambiar Usuario' : 'Registrar Usuario'}
+              </button>
+              <button
+                type="button"
+                disabled={isSaving}
+                onClick={() => void onDiscardDraft()}
+                className="rounded-xl bg-red-700 px-3.5 py-2 text-xs font-bold text-white hover:bg-red-800"
+              >
+                🗑️ Descartar Factura Rechazada
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {posibleDuplicada && !editingId && (
         <div
@@ -297,6 +366,71 @@ export function RevisionAsistidaView({
           aria-labelledby={formHeadingId}
           className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs lg:col-span-7"
         >
+          <fieldset
+            className={`space-y-3 rounded-xl border p-3.5 ${
+              titularidad.esValida
+                ? 'border-emerald-200 bg-emerald-50/40'
+                : 'border-red-300 bg-red-50/50'
+            }`}
+          >
+            <legend className="px-1 text-sm font-bold text-slate-900">
+              0. Datos del Comprador en la Factura (Titularidad IVA)
+            </legend>
+            <p id={titularidadHintId} className="text-[11px] text-slate-600">
+              Deben coincidir con el usuario activo{' '}
+              {activeUser ? (
+                <strong>
+                  ({activeUser.nombre_completo} • {activeUser.tipo_documento}-
+                  {activeUser.cedula_base} / {activeUser.rif_fiscal})
+                </strong>
+              ) : (
+                <strong>(ningún perfil seleccionado)</strong>
+              )}{' '}
+              para aceptar la factura.
+            </p>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="flex flex-col gap-1">
+                <label htmlFor="cliente_nombre" className="text-xs font-semibold text-slate-800">
+                  Nombre / Razón Social del Comprador *
+                </label>
+                <input
+                  id="cliente_nombre"
+                  name="cliente_nombre"
+                  type="text"
+                  required
+                  aria-invalid={!titularidad.esValida}
+                  aria-describedby={titularidadHintId}
+                  value={draft.cliente_nombre ?? ''}
+                  onChange={(e) => updateField('cliente_nombre', e.target.value || null)}
+                  placeholder="Tal como aparece en Cliente: / Razón Social:"
+                  className="rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-slate-900"
+                />
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <label htmlFor="cliente_documento" className="text-xs font-semibold text-slate-800">
+                  Cédula o RIF del Comprador *
+                </label>
+                <input
+                  id="cliente_documento"
+                  name="cliente_documento"
+                  type="text"
+                  required
+                  aria-invalid={!titularidad.esValida}
+                  aria-describedby={titularidadHintId}
+                  value={draft.cliente_documento ?? ''}
+                  onChange={(e) => updateField('cliente_documento', e.target.value || null)}
+                  autoCorrect="off"
+                  autoCapitalize="characters"
+                  spellCheck={false}
+                  placeholder="Ej: V14580230 o V-14580230-4"
+                  className="rounded-xl border border-slate-300 bg-white px-3 py-2.5 font-mono text-slate-900"
+                />
+              </div>
+            </div>
+          </fieldset>
+
           <fieldset className="space-y-3">
             <legend className="text-sm font-bold text-slate-900 border-b border-slate-100 pb-1.5 w-full">
               1. Identificación Fiscal SENIAT
@@ -764,21 +898,36 @@ export function RevisionAsistidaView({
           <div className="flex flex-col gap-2.5 pt-3 sm:flex-row">
             <button
               type="submit"
-              disabled={isSaving}
-              className={`flex-1 rounded-xl px-5 py-3.5 text-sm font-bold text-white shadow-xs transition ${
-                evaluacion.esCuadreValido
-                  ? 'bg-emerald-600 hover:bg-emerald-700'
-                  : 'bg-amber-600 hover:bg-amber-700'
+              disabled={isSaving || !titularidad.esValida}
+              className={`flex-1 rounded-xl px-5 py-3.5 text-sm font-bold text-white shadow-xs transition disabled:cursor-not-allowed disabled:opacity-55 ${
+                !titularidad.esValida
+                  ? 'bg-slate-400'
+                  : evaluacion.esCuadreValido
+                    ? 'bg-emerald-600 hover:bg-emerald-700'
+                    : 'bg-amber-600 hover:bg-amber-700'
               }`}
             >
               {isSaving
                 ? 'Guardando...'
-                : evaluacion.esCuadreValido
-                  ? '✓ Confirmar Factura Verificada'
-                  : 'Guardar en Estado "Revisar"'}
+                : !titularidad.esValida
+                  ? '🛑 No Aceptada: Titularidad no coincide'
+                  : evaluacion.esCuadreValido
+                    ? '✓ Confirmar Factura Verificada'
+                    : 'Guardar en Estado "Revisar"'}
             </button>
 
-            {evaluacion.esCuadreValido && (
+            {!titularidad.esValida && (
+              <button
+                type="button"
+                disabled={isSaving}
+                onClick={() => void onDiscardDraft()}
+                className="rounded-xl bg-red-700 px-4 py-3 text-xs font-bold text-white hover:bg-red-800"
+              >
+                🗑️ Descartar Factura
+              </button>
+            )}
+
+            {titularidad.esValida && evaluacion.esCuadreValido && (
               <button
                 type="button"
                 disabled={isSaving}

@@ -7,7 +7,8 @@ import type {
   ResumenAnualResponse,
   RubroGasto,
   TasaBcvRecord,
-  TasaBcvStatusResponse
+  TasaBcvStatusResponse,
+  UsuarioPerfil
 } from '../types/factura';
 
 const API_BASE =
@@ -215,4 +216,62 @@ export async function logoutSession(): Promise<AuthStatusResponse> {
   return requestJson<AuthStatusResponse>(`${API_BASE}/auth/logout`, {
     method: 'POST'
   });
+}
+
+export async function fetchUsuarios(): Promise<UsuarioPerfil[]> {
+  return requestJson<UsuarioPerfil[]>(`${API_BASE}/usuarios`);
+}
+
+export async function createUsuario(params: {
+  nombre_completo: string;
+  tipo_documento: string;
+  cedula: string;
+  pin?: string;
+}): Promise<UsuarioPerfil> {
+  return requestJson<UsuarioPerfil>(`${API_BASE}/usuarios`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      nombre_completo: params.nombre_completo,
+      tipo_documento: params.tipo_documento,
+      cedula: params.cedula,
+      pin: params.pin && params.pin.trim() ? params.pin.trim() : null
+    })
+  });
+}
+
+export async function activarUsuario(params: {
+  userId: string;
+  pin?: string;
+}): Promise<UsuarioPerfil> {
+  return requestJson<UsuarioPerfil>(
+    `${API_BASE}/usuarios/${encodeURIComponent(params.userId)}/activar`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pin: params.pin && params.pin.trim() ? params.pin.trim() : null
+      })
+    }
+  );
+}
+
+export async function discardStagedReceipt(stagedToken: string): Promise<void> {
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 15000);
+  try {
+    const resp = await fetch(
+      `${API_BASE}/facturas/staged/${encodeURIComponent(stagedToken)}`,
+      {
+        method: 'DELETE',
+        credentials: 'include',
+        signal: controller.signal
+      }
+    );
+    if (!resp.ok && resp.status !== 204 && resp.status !== 404) {
+      throw new Error(`No se pudo descartar el archivo temporal (HTTP ${resp.status}).`);
+    }
+  } finally {
+    window.clearTimeout(timeout);
+  }
 }

@@ -123,6 +123,9 @@ class FacturaExtraida(BaseModel):
     tipo_documento: TipoDocumentoFiscal = TipoDocumentoFiscal.TICKET_MAQUINA_FISCAL
     fecha_emision: date
 
+    cliente_nombre: Optional[str] = Field(default=None, max_length=160)
+    cliente_documento: Optional[str] = Field(default=None, max_length=40)
+
     categoria_slug: RubroGasto = RubroGasto.MIXTO
     items: list[FacturaItemExtraido] = Field(default_factory=list)
 
@@ -267,6 +270,9 @@ class ExtraccionPreviewResponse(BaseModel):
     iva_deducible_usd_sugerido: Decimal
     posible_duplicada: bool = False
     motor_ocr_usado: str = "tesseract_seniat_local"
+    titularidad_valida: bool = True
+    estado_titularidad: str = "verificado"
+    motivo_titularidad: Optional[str] = None
 
 
 class FacturaCrearRequest(BaseModel):
@@ -287,6 +293,9 @@ class FacturaGuardada(BaseModel):
     serial_maquina_fiscal: Optional[str]
     tipo_documento: TipoDocumentoFiscal
     fecha_emision: date
+    cliente_nombre: Optional[str] = None
+    cliente_documento: Optional[str] = None
+    estado_titularidad: str = "verificado"
     categoria_slug: RubroGasto
     monto_exento: Decimal
     base_imponible_16: Decimal
@@ -362,3 +371,29 @@ class ResumenAnualResponse(BaseModel):
     iva_deducible_anual_usd_bcv: Decimal
     por_mes: list[MesResumenAnualItem]
     por_categoria: list[RubroDashboardItem]
+
+
+class UsuarioCrearRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    nombre_completo: str = Field(min_length=3, max_length=160)
+    tipo_documento: str = Field(default="V", pattern=r"^[VEJGPvejgp]$")
+    cedula: str = Field(min_length=5, max_length=14)
+    pin: Optional[str] = Field(default=None, min_length=4, max_length=64)
+
+
+class UsuarioActivarRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    pin: Optional[str] = Field(default=None, max_length=64)
+
+
+class UsuarioResponse(BaseModel):
+    id: str
+    nombre_completo: str
+    tipo_documento: str
+    cedula_base: str
+    rif_fiscal: str
+    tiene_pin: bool
+    es_principal: bool
+    activo_en_sesion: bool = False
