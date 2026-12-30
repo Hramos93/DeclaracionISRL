@@ -19,12 +19,7 @@ interface HomeProyectosViewProps {
     color_cajita: ColorCajita;
     pin?: string;
   }) => Promise<void>;
-  onOpenProject: (
-    project: ProyectoFiscal,
-    destination: 'captura' | 'dashboard',
-    pin?: string
-  ) => Promise<void>;
-  onDeleteEmptyProject: (projectId: string) => Promise<void>;
+  onSelectProject: (project: ProyectoFiscal, pin?: string) => Promise<void>;
 }
 
 const COLOR_STYLES: Record<
@@ -32,65 +27,54 @@ const COLOR_STYLES: Record<
   {
     label: string;
     topBar: string;
-    badgeBg: string;
-    borderActive: string;
+    iconBg: string;
+    hoverBorder: string;
     swatch: string;
   }
 > = {
   emerald: {
     label: 'Esmeralda',
     topBar: 'bg-emerald-500',
-    badgeBg: 'bg-emerald-100 text-emerald-900',
-    borderActive: 'border-emerald-500 ring-2 ring-emerald-500/20',
+    iconBg: 'bg-emerald-50 text-emerald-700',
+    hoverBorder: 'hover:border-emerald-400',
     swatch: 'bg-emerald-500'
   },
   sky: {
     label: 'Azul',
     topBar: 'bg-sky-500',
-    badgeBg: 'bg-sky-100 text-sky-900',
-    borderActive: 'border-sky-500 ring-2 ring-sky-500/20',
+    iconBg: 'bg-sky-50 text-sky-700',
+    hoverBorder: 'hover:border-sky-400',
     swatch: 'bg-sky-500'
   },
   amber: {
     label: 'Ámbar',
     topBar: 'bg-amber-500',
-    badgeBg: 'bg-amber-100 text-amber-950',
-    borderActive: 'border-amber-500 ring-2 ring-amber-500/20',
+    iconBg: 'bg-amber-50 text-amber-700',
+    hoverBorder: 'hover:border-amber-400',
     swatch: 'bg-amber-500'
   },
   violet: {
     label: 'Violeta',
     topBar: 'bg-violet-500',
-    badgeBg: 'bg-violet-100 text-violet-900',
-    borderActive: 'border-violet-500 ring-2 ring-violet-500/20',
+    iconBg: 'bg-violet-50 text-violet-700',
+    hoverBorder: 'hover:border-violet-400',
     swatch: 'bg-violet-500'
   },
   rose: {
     label: 'Coral',
     topBar: 'bg-rose-500',
-    badgeBg: 'bg-rose-100 text-rose-900',
-    borderActive: 'border-rose-500 ring-2 ring-rose-500/20',
+    iconBg: 'bg-rose-50 text-rose-700',
+    hoverBorder: 'hover:border-rose-400',
     swatch: 'bg-rose-500'
   },
   slate: {
     label: 'Pizarra',
     topBar: 'bg-slate-700',
-    badgeBg: 'bg-slate-200 text-slate-900',
-    borderActive: 'border-slate-700 ring-2 ring-slate-700/20',
+    iconBg: 'bg-slate-100 text-slate-700',
+    hoverBorder: 'hover:border-slate-400',
     swatch: 'bg-slate-700'
   }
 };
-
-function previewFolderSlug(nombreProyecto: string): string {
-  const clean = nombreProyecto
-    .normalize('NFKD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 36);
-  return clean || 'mi-proyecto';
-}
 
 export function HomeProyectosView({
   proyectos,
@@ -98,11 +82,11 @@ export function HomeProyectosView({
   isBusy,
   errorMessage,
   onCreateProject,
-  onOpenProject,
-  onDeleteEmptyProject
+  onSelectProject
 }: HomeProyectosViewProps) {
   const headingId = useId();
-  const dialogTitleId = useId();
+  const createDialogTitleId = useId();
+  const pinDialogTitleId = useId();
   const proyInputId = useId();
   const contribInputId = useId();
   const tipoInputId = useId();
@@ -110,9 +94,14 @@ export function HomeProyectosView({
   const cedulaHintId = useId();
   const respInputId = useId();
   const pinInputId = useId();
+  const unlockPinInputId = useId();
 
-  const dialogRef = useRef<HTMLDialogElement | null>(null);
-  const [modalOpen, setModalOpen] = useState(false);
+  const createDialogRef = useRef<HTMLDialogElement | null>(null);
+  const pinDialogRef = useRef<HTMLDialogElement | null>(null);
+
+  const [createModalOpen, setCreateModalOpen] = useState(false);
+  const [unlockProject, setUnlockProject] = useState<ProyectoFiscal | null>(null);
+  const [unlockPin, setUnlockPin] = useState('');
 
   // Campos del formulario de nueva cajita
   const [nombreProyecto, setNombreProyecto] = useState('');
@@ -123,31 +112,29 @@ export function HomeProyectosView({
   const [colorCajita, setColorCajita] = useState<ColorCajita>('emerald');
   const [pin, setPin] = useState('');
 
-  // Desbloqueo PIN al abrir una cajita protegida
-  const [unlockTarget, setUnlockTarget] = useState<{
-    project: ProyectoFiscal;
-    destination: 'captura' | 'dashboard';
-  } | null>(null);
-  const [unlockPin, setUnlockPin] = useState('');
-
   useEffect(() => {
-    const dialog = dialogRef.current;
+    const dialog = createDialogRef.current;
     if (!dialog) return;
-    if (modalOpen && !dialog.open) {
+    if (createModalOpen && !dialog.open) {
       dialog.showModal();
-    } else if (!modalOpen && dialog.open) {
+    } else if (!createModalOpen && dialog.open) {
       dialog.close();
     }
-  }, [modalOpen]);
+  }, [createModalOpen]);
+
+  useEffect(() => {
+    const dialog = pinDialogRef.current;
+    if (!dialog) return;
+    if (unlockProject && !dialog.open) {
+      dialog.showModal();
+    } else if (!unlockProject && dialog.open) {
+      dialog.close();
+    }
+  }, [unlockProject]);
 
   const rifPreview = useMemo(
     () => computePersonalRifClient(tipoDocumento, cedulaContribuyente),
     [tipoDocumento, cedulaContribuyente]
-  );
-
-  const folderSlugPreview = useMemo(
-    () => previewFolderSlug(nombreProyecto),
-    [nombreProyecto]
   );
 
   const resetForm = () => {
@@ -180,26 +167,23 @@ export function HomeProyectosView({
       pin: pin.trim() || undefined
     });
     resetForm();
-    setModalOpen(false);
+    setCreateModalOpen(false);
   };
 
-  const handleCardAction = async (
-    proj: ProyectoFiscal,
-    destination: 'captura' | 'dashboard'
-  ) => {
+  const handleBoxClick = async (proj: ProyectoFiscal) => {
     if (proj.tiene_pin && proj.id !== activeProject?.id) {
-      setUnlockTarget({ project: proj, destination });
+      setUnlockProject(proj);
       setUnlockPin('');
       return;
     }
-    await onOpenProject(proj, destination);
+    await onSelectProject(proj);
   };
 
   const handleUnlockSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!unlockTarget || !unlockPin.trim()) return;
-    await onOpenProject(unlockTarget.project, unlockTarget.destination, unlockPin.trim());
-    setUnlockTarget(null);
+    if (!unlockProject || !unlockPin.trim()) return;
+    await onSelectProject(unlockProject, unlockPin.trim());
+    setUnlockProject(null);
     setUnlockPin('');
   };
 
@@ -208,7 +192,7 @@ export function HomeProyectosView({
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="flex flex-col gap-1 sm:col-span-2">
           <label htmlFor={proyInputId} className="text-xs font-bold text-slate-800">
-            1. Nombre del Proyecto (Cajita) *
+            Nombre del Proyecto *
           </label>
           <input
             id={proyInputId}
@@ -218,17 +202,14 @@ export function HomeProyectosView({
             autoFocus
             value={nombreProyecto}
             onChange={(e) => setNombreProyecto(e.target.value)}
-            placeholder="Ej: Declaración IVA 2026 Hogar / Gastos Consultorio"
+            placeholder="Ej: Impuestos 2026 / Energy Box ISLR"
             className="rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-slate-900"
           />
-          <span className="font-mono text-[11px] text-emerald-800">
-            📁 Carpeta física exclusiva: comprobantes/{folderSlugPreview}_########/
-          </span>
         </div>
 
         <div className="flex flex-col gap-1 sm:col-span-2">
           <label htmlFor={contribInputId} className="text-xs font-bold text-slate-800">
-            2. Nombre o Razón Social del Contribuyente *
+            Contribuyente Titular *
           </label>
           <input
             id={contribInputId}
@@ -238,14 +219,14 @@ export function HomeProyectosView({
             required
             value={nombreContribuyente}
             onChange={(e) => setNombreContribuyente(e.target.value)}
-            placeholder="Nombre que debe aparecer impreso en las facturas de esta cajita"
+            placeholder="Nombre o Razón Social en las facturas"
             className="rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-slate-900"
           />
         </div>
 
         <div className="flex flex-col gap-1">
           <label htmlFor={tipoInputId} className="text-xs font-bold text-slate-800">
-            Tipo de Documento *
+            Tipo *
           </label>
           <select
             id={tipoInputId}
@@ -256,7 +237,7 @@ export function HomeProyectosView({
           >
             <option value="V">V - Venezolano</option>
             <option value="E">E - Extranjero</option>
-            <option value="J">J - Jurídico (Empresa)</option>
+            <option value="J">J - Jurídico</option>
             <option value="P">P - Pasaporte</option>
             <option value="G">G - Gobierno</option>
           </select>
@@ -264,10 +245,10 @@ export function HomeProyectosView({
 
         <div className="flex flex-col gap-1">
           <label htmlFor={cedulaInputId} className="text-xs font-bold text-slate-800">
-            Cédula / Base RIF del Contribuyente *
+            Cédula o Base RIF *
           </label>
           <span id={cedulaHintId} className="text-[11px] text-slate-500">
-            Solo números (5 a 8 dígitos).
+            5 a 8 dígitos numéricos.
           </span>
           <input
             id={cedulaInputId}
@@ -285,11 +266,9 @@ export function HomeProyectosView({
       </div>
 
       {rifPreview && (
-        <div className="rounded-xl border border-emerald-200 bg-emerald-50/80 px-3.5 py-2.5 text-xs text-emerald-950">
-          🛡️ <strong>Validación de Titularidad SENIAT activa:</strong> esta cajita solo aceptará
-          facturas emitidas a <strong>{nombreContribuyente || 'este contribuyente'}</strong> con
-          Cédula <strong className="font-mono">{tipoDocumento}-{rifPreview.cedulaBase}</strong> o
-          RIF <strong className="font-mono">{rifPreview.rifFiscal}</strong>.
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50/80 px-3 py-2 text-xs text-emerald-950">
+          RIF Fiscal calculado: <strong className="font-mono">{rifPreview.rifFiscal}</strong> (con
+          carpeta exclusiva de comprobantes).
         </div>
       )}
 
@@ -297,7 +276,7 @@ export function HomeProyectosView({
         <div className="flex flex-col gap-1">
           <div className="flex items-center justify-between gap-2">
             <label htmlFor={respInputId} className="text-xs font-bold text-slate-800">
-              3. Responsable del Proyecto *
+              Responsable *
             </label>
             {nombreContribuyente.trim().length >= 3 &&
               nombreResponsable !== nombreContribuyente.trim() && (
@@ -306,7 +285,7 @@ export function HomeProyectosView({
                   onClick={() => setNombreResponsable(nombreContribuyente.trim())}
                   className="min-h-6 rounded-md px-1.5 py-0.5 text-[11px] font-bold text-emerald-700 hover:bg-emerald-50"
                 >
-                  Usar contribuyente
+                  Mismo titular
                 </button>
               )}
           </div>
@@ -317,14 +296,14 @@ export function HomeProyectosView({
             required
             value={nombreResponsable}
             onChange={(e) => setNombreResponsable(e.target.value)}
-            placeholder="Persona o contador que gestiona los soportes"
+            placeholder="Encargado de cargar facturas"
             className="rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-slate-900"
           />
         </div>
 
         <div className="flex flex-col gap-1">
           <label htmlFor={pinInputId} className="text-xs font-bold text-slate-800">
-            PIN Opcional <span className="font-normal text-slate-500">(mín. 4 dígitos)</span>
+            PIN <span className="font-normal text-slate-500">(Opcional)</span>
           </label>
           <input
             id={pinInputId}
@@ -335,16 +314,14 @@ export function HomeProyectosView({
             minLength={4}
             value={pin}
             onChange={(e) => setPin(e.target.value)}
-            placeholder="Vacío = acceso directo"
+            placeholder="Sin PIN"
             className="rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 font-mono text-slate-900"
           />
         </div>
       </div>
 
       <fieldset className="space-y-1.5">
-        <legend className="text-xs font-bold text-slate-800">
-          Color identificador de la cajita
-        </legend>
+        <legend className="text-xs font-bold text-slate-800">Color de la cajita</legend>
         <div className="flex flex-wrap gap-2">
           {(Object.keys(COLOR_STYLES) as ColorCajita[]).map((c) => {
             const selected = colorCajita === c;
@@ -354,7 +331,7 @@ export function HomeProyectosView({
                 type="button"
                 aria-pressed={selected}
                 onClick={() => setColorCajita(c)}
-                className={`inline-flex min-h-9 items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+                className={`inline-flex min-h-8 items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
                   selected
                     ? 'border-slate-900 bg-slate-900 text-white'
                     : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
@@ -362,7 +339,7 @@ export function HomeProyectosView({
               >
                 <span
                   aria-hidden="true"
-                  className={`h-3 w-3 rounded-full ${COLOR_STYLES[c].swatch}`}
+                  className={`h-2.5 w-2.5 rounded-full ${COLOR_STYLES[c].swatch}`}
                 />
                 <span>{COLOR_STYLES[c].label}</span>
               </button>
@@ -371,11 +348,11 @@ export function HomeProyectosView({
         </div>
       </fieldset>
 
-      <div className="flex flex-wrap justify-end gap-2 pt-2">
+      <div className="flex flex-wrap justify-end gap-2 pt-1">
         {isModalContext && (
           <button
             type="button"
-            onClick={() => setModalOpen(false)}
+            onClick={() => setCreateModalOpen(false)}
             className="rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-100"
           >
             Cancelar
@@ -390,282 +367,171 @@ export function HomeProyectosView({
             nombreContribuyente.trim().length < 3 ||
             nombreResponsable.trim().length < 2
           }
-          className="rounded-xl bg-emerald-600 px-5 py-3 text-sm font-bold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-60"
+          className="rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-bold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-60"
         >
-          {isBusy ? 'Creando cajita y carpeta...' : '📦 Crear Cajita de Proyecto'}
+          {isBusy ? 'Creando...' : 'Crear Cajita'}
         </button>
       </div>
     </form>
   );
 
   return (
-    <section aria-labelledby={headingId} className="space-y-5">
-      <div className="flex flex-wrap items-start justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-        <div className="max-w-2xl">
-          <h2 id={headingId} className="text-xl font-extrabold tracking-tight text-slate-900">
-            Mis Proyectos Fiscales
+    <section aria-labelledby={headingId} className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 id={headingId} className="text-lg font-extrabold tracking-tight text-slate-900">
+            Mis Proyectos
           </h2>
-          <p className="mt-1 text-sm text-slate-600">
-            Organiza tus facturas por cajitas independientes. Cada proyecto valida el{' '}
-            <strong>Nombre y Cédula/RIF de su Contribuyente</strong>, registra a su{' '}
-            <strong>Responsable</strong> y resguarda sus fotos en una{' '}
-            <strong>carpeta exclusiva</strong> para que nunca se mezclen los comprobantes.
+          <p className="text-xs text-slate-500">
+            Haz clic en una cajita para entrar a capturar y gestionar sus facturas.
           </p>
         </div>
 
         {proyectos.length > 0 && (
           <button
             type="button"
-            onClick={() => setModalOpen(true)}
-            className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white shadow-xs hover:bg-emerald-700"
+            onClick={() => setCreateModalOpen(true)}
+            className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs hover:bg-emerald-700"
           >
-            <span aria-hidden="true" className="text-base leading-none">
+            <span aria-hidden="true" className="text-sm leading-none">
               +
             </span>
-            <span>Nuevo Proyecto (Cajita)</span>
+            <span>Nueva Cajita</span>
           </button>
         )}
       </div>
 
-      {errorMessage && (
+      {errorMessage && !createModalOpen && !unlockProject && (
         <div
           role="alert"
-          className="rounded-xl border border-red-300 bg-red-50 p-3.5 text-xs font-semibold text-red-900"
+          className="rounded-xl border border-red-300 bg-red-50 p-3 text-xs font-semibold text-red-900"
         >
           {errorMessage}
         </div>
       )}
 
       {proyectos.length === 0 ? (
-        <div className="rounded-2xl border-2 border-emerald-500/40 bg-white p-5 sm:p-6 shadow-sm">
-          <div className="mb-4 border-b border-slate-100 pb-3">
-            <span className="inline-block rounded-full bg-emerald-100 px-3 py-1 text-[11px] font-bold text-emerald-900">
-              Paso Inicial Requerido
-            </span>
-            <h3 className="mt-2 text-base font-bold text-slate-900">
-              Crea tu primera Cajita de Proyecto Fiscal
-            </h3>
-            <p className="mt-0.5 text-xs text-slate-600">
-              Ingresa el nombre del proyecto, los datos del contribuyente titular de las facturas y
-              el responsable encargado.
-            </p>
-          </div>
+        <div className="mx-auto max-w-xl rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+          <h3 className="text-base font-bold text-slate-900">Crea tu primer proyecto</h3>
+          <p className="mb-4 mt-0.5 text-xs text-slate-500">
+            Cada proyecto crea una cajita con su contribuyente, responsable y carpeta propia de
+            comprobantes.
+          </p>
           {renderCreationFormFields(false)}
         </div>
       ) : (
         <div
-          className="grid gap-4"
-          style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(285px, 1fr))' }}
+          className="grid gap-3"
+          style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))' }}
         >
           {proyectos.map((proj) => {
             const palette = COLOR_STYLES[proj.color_cajita] ?? COLOR_STYLES.emerald;
-            const isActive = proj.id === activeProject?.id;
-            const isUnlocking = unlockTarget?.project.id === proj.id;
-
             return (
-              <article
+              <button
                 key={proj.id}
-                className={`flex flex-col justify-between overflow-clip rounded-2xl border bg-white shadow-xs transition ${
-                  isActive ? palette.borderActive : 'border-slate-200 hover:border-slate-300'
-                }`}
+                type="button"
+                disabled={isBusy}
+                onClick={() => void handleBoxClick(proj)}
+                className={`group flex flex-col justify-between overflow-clip rounded-2xl border border-slate-200 bg-white text-left shadow-xs transition hover:-translate-y-0.5 hover:shadow-md ${palette.hoverBorder} disabled:opacity-60`}
               >
-                <div>
-                  <div className={`h-2 w-full ${palette.topBar}`} />
-                  <div className="p-4 space-y-3">
+                <div className="w-full">
+                  <div className={`h-1.5 w-full ${palette.topBar}`} />
+                  <div className="p-3.5 pb-2.5">
                     <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span aria-hidden="true" className="text-lg">
-                            📦
-                          </span>
-                          <h3 className="truncate text-base font-extrabold text-slate-900">
-                            {proj.nombre_proyecto}
-                          </h3>
-                        </div>
-                        {proj.tiene_pin && (
-                          <span className="mt-0.5 inline-block text-[11px] font-semibold text-slate-500">
-                            🔒 Cajita protegida con PIN
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        {isActive && (
-                          <span
-                            className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${palette.badgeBg}`}
-                          >
-                            ✓ Activa
-                          </span>
-                        )}
-                        {proj.cantidad_facturas === 0 && (
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => void onDeleteEmptyProject(proj.id)}
-                            aria-label={`Eliminar cajita vacía ${proj.nombre_proyecto}`}
-                            className="min-h-8 rounded-lg px-2 py-1 text-xs text-slate-400 hover:bg-red-50 hover:text-red-700"
-                          >
-                            🗑️
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    <dl className="space-y-1.5 rounded-xl bg-slate-50 p-3 text-xs">
-                      <div className="flex flex-col">
-                        <dt className="text-[11px] font-semibold text-slate-500">
-                          👤 Contribuyente Titular
-                        </dt>
-                        <dd className="font-bold text-slate-900">
-                          {proj.nombre_contribuyente}
-                          <span className="mt-0.5 block font-mono text-[11px] font-normal text-slate-600">
-                            C.I. {proj.tipo_documento}-{proj.cedula_base} • RIF {proj.rif_fiscal}
-                          </span>
-                        </dd>
-                      </div>
-
-                      <div className="flex items-center justify-between gap-2 border-t border-slate-200/80 pt-1.5">
-                        <dt className="text-[11px] font-semibold text-slate-500">
-                          🗂️ Responsable
-                        </dt>
-                        <dd className="truncate font-semibold text-slate-800">
-                          {proj.nombre_responsable}
-                        </dd>
-                      </div>
-
-                      <div className="min-w-0 border-t border-slate-200/80 pt-1.5">
-                        <dt className="text-[11px] font-semibold text-slate-500">
-                          📁 Carpeta aislada de comprobantes
-                        </dt>
-                        <dd className="truncate font-mono text-[11px] text-emerald-800">
-                          comprobantes/{proj.carpeta_comprobantes}/
-                        </dd>
-                      </div>
-                    </dl>
-
-                    <div className="grid grid-cols-2 gap-2 rounded-xl border border-slate-100 bg-white px-3 py-2 text-xs">
-                      <div>
-                        <span className="block text-[11px] text-slate-500">Comprobantes</span>
-                        <strong className="text-sm text-slate-900">
-                          {proj.cantidad_confirmadas} conf.
-                        </strong>
-                        {proj.cantidad_por_revisar > 0 && (
-                          <span className="ml-1.5 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
-                            +{proj.cantidad_por_revisar} rev.
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-right">
-                        <span className="block text-[11px] text-slate-500">IVA Deducible</span>
-                        <strong className="font-mono text-sm text-emerald-700">
-                          Bs. {proj.iva_deducible_bs}
-                        </strong>
-                      </div>
-                    </div>
-
-                    {isUnlocking && (
-                      <form
-                        onSubmit={handleUnlockSubmit}
-                        className="flex items-end gap-2 rounded-xl border border-amber-300 bg-amber-50 p-2.5"
-                      >
-                        <div className="flex-1 min-w-0">
-                          <label
-                            htmlFor={`pin-${proj.id}`}
-                            className="block text-[11px] font-bold text-amber-950"
-                          >
-                            PIN de la cajita:
-                          </label>
-                          <input
-                            id={`pin-${proj.id}`}
-                            type="password"
-                            inputMode="numeric"
-                            required
-                            autoFocus
-                            value={unlockPin}
-                            onChange={(e) => setUnlockPin(e.target.value)}
-                            className="mt-1 w-full rounded-lg border border-amber-400 bg-white px-2.5 py-1.5 font-mono text-xs text-slate-900"
-                          />
-                        </div>
-                        <button
-                          type="submit"
-                          disabled={isBusy || !unlockPin.trim()}
-                          className="rounded-lg bg-slate-900 px-3 py-2 text-xs font-bold text-white"
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          aria-hidden="true"
+                          className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-sm ${palette.iconBg}`}
                         >
-                          Abrir
-                        </button>
-                      </form>
-                    )}
+                          📦
+                        </span>
+                        <h3 className="truncate text-sm font-extrabold text-slate-900 group-hover:text-emerald-700">
+                          {proj.nombre_proyecto}
+                        </h3>
+                      </div>
+                      {proj.tiene_pin && (
+                        <span
+                          aria-label="Protegida con PIN"
+                          className="shrink-0 text-xs text-slate-400"
+                        >
+                          🔒
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="mt-2.5 space-y-0.5 min-w-0">
+                      <p className="truncate text-xs font-bold text-slate-800">
+                        {proj.nombre_contribuyente}
+                      </p>
+                      <p className="truncate font-mono text-[11px] text-slate-500">
+                        {proj.rif_fiscal}
+                      </p>
+                      <p className="truncate pt-0.5 text-[11px] text-slate-500">
+                        Resp: <span className="font-medium text-slate-700">{proj.nombre_responsable}</span>
+                      </p>
+                    </div>
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2 border-t border-slate-100 bg-slate-50/70 p-3">
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => void handleCardAction(proj, 'captura')}
-                    className="rounded-xl bg-slate-900 px-3 py-2.5 text-xs font-bold text-white hover:bg-slate-800"
-                  >
-                    📷 Capturar Factura
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={() => void handleCardAction(proj, 'dashboard')}
-                    className="rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-800 hover:bg-slate-100"
-                  >
-                    📊 Ver Libro / IVA
-                  </button>
+                <div className="flex w-full items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/80 px-3.5 py-2 text-[11px]">
+                  <span className="font-semibold text-slate-600">
+                    {proj.cantidad_confirmadas}{' '}
+                    {proj.cantidad_confirmadas === 1 ? 'factura' : 'facturas'}
+                    {proj.cantidad_por_revisar > 0 && (
+                      <span className="ml-1 inline-block h-1.5 w-1.5 rounded-full bg-amber-500 align-middle" />
+                    )}
+                  </span>
+                  <span className="font-mono font-bold text-emerald-700">
+                    Bs. {proj.iva_deducible_bs} →
+                  </span>
                 </div>
-              </article>
+              </button>
             );
           })}
 
           <button
             type="button"
-            onClick={() => setModalOpen(true)}
-            className="flex min-h-64 flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-slate-300 bg-white/60 p-6 text-center text-slate-600 transition hover:border-emerald-500 hover:bg-emerald-50/40 hover:text-emerald-900"
+            onClick={() => setCreateModalOpen(true)}
+            className="flex min-h-36 flex-col items-center justify-center gap-1.5 rounded-2xl border-2 border-dashed border-slate-200 bg-white/50 p-4 text-center text-slate-500 transition hover:border-emerald-400 hover:bg-emerald-50/30 hover:text-emerald-800"
           >
             <span
               aria-hidden="true"
-              className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-100 text-2xl font-bold text-emerald-800"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-slate-100 text-lg font-bold text-slate-600"
             >
               +
             </span>
-            <span className="text-sm font-extrabold">Crear otra Cajita de Proyecto</span>
-            <span className="max-w-56 text-xs text-slate-500">
-              Agrega otro proyecto con su propio contribuyente, responsable y carpeta separada de
-              comprobantes.
-            </span>
+            <span className="text-xs font-bold">Nueva Cajita</span>
           </button>
         </div>
       )}
 
+      {/* Modal para crear nueva cajita */}
       <dialog
-        ref={dialogRef}
-        aria-labelledby={dialogTitleId}
-        onClose={() => setModalOpen(false)}
-        className="m-auto w-full max-w-xl rounded-2xl border border-slate-200 bg-white p-5 text-slate-900 shadow-xl"
+        ref={createDialogRef}
+        aria-labelledby={createDialogTitleId}
+        onClose={() => setCreateModalOpen(false)}
+        className="m-auto w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-5 text-slate-900 shadow-xl"
       >
-        <div className="mb-3 flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+        <div className="mb-3 flex items-start justify-between gap-3 border-b border-slate-100 pb-2.5">
           <div>
-            <h1 id={dialogTitleId} className="text-base font-bold text-slate-900">
-              Crear Nueva Cajita de Proyecto Fiscal
+            <h1 id={createDialogTitleId} className="text-base font-bold text-slate-900">
+              Nueva Cajita de Proyecto
             </h1>
-            <p className="mt-0.5 text-xs text-slate-600">
-              Los comprobantes de esta cajita se guardarán en su propia carpeta física aislada.
+            <p className="text-xs text-slate-500">
+              Crea un espacio aislado para los comprobantes de este contribuyente.
             </p>
           </div>
           <button
             type="button"
-            onClick={() => setModalOpen(false)}
-            aria-label="Cerrar creación de proyecto"
-            className="rounded-lg px-2.5 py-1 text-sm font-bold text-slate-500 hover:bg-slate-100"
+            onClick={() => setCreateModalOpen(false)}
+            aria-label="Cerrar ventana"
+            className="rounded-lg px-2 py-1 text-sm font-bold text-slate-400 hover:bg-slate-100"
           >
             ✕
           </button>
         </div>
 
-        {errorMessage && modalOpen && (
+        {errorMessage && createModalOpen && (
           <div
             role="alert"
             className="mb-3 rounded-xl border border-red-300 bg-red-50 p-3 text-xs font-semibold text-red-900"
@@ -675,6 +541,79 @@ export function HomeProyectosView({
         )}
 
         {renderCreationFormFields(true)}
+      </dialog>
+
+      {/* Modal compacto de PIN al hacer clic en una cajita protegida */}
+      <dialog
+        ref={pinDialogRef}
+        aria-labelledby={pinDialogTitleId}
+        onClose={() => {
+          setUnlockProject(null);
+          setUnlockPin('');
+        }}
+        className="m-auto w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-5 text-slate-900 shadow-xl"
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <h1 id={pinDialogTitleId} className="text-sm font-bold text-slate-900">
+              🔒 Abrir "{unlockProject?.nombre_proyecto}"
+            </h1>
+            <p className="mt-0.5 text-xs text-slate-500">
+              Ingresa el PIN configurado para esta cajita.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setUnlockProject(null)}
+            aria-label="Cancelar desbloqueo"
+            className="rounded-lg px-2 py-1 text-xs font-bold text-slate-400 hover:bg-slate-100"
+          >
+            ✕
+          </button>
+        </div>
+
+        {errorMessage && unlockProject && (
+          <div
+            role="alert"
+            className="mt-3 rounded-xl border border-red-300 bg-red-50 p-2.5 text-xs font-semibold text-red-900"
+          >
+            {errorMessage}
+          </div>
+        )}
+
+        <form onSubmit={handleUnlockSubmit} className="mt-3 space-y-3">
+          <div>
+            <label htmlFor={unlockPinInputId} className="block text-xs font-semibold text-slate-700">
+              PIN de acceso
+            </label>
+            <input
+              id={unlockPinInputId}
+              type="password"
+              inputMode="numeric"
+              required
+              autoFocus
+              value={unlockPin}
+              onChange={(e) => setUnlockPin(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 font-mono text-sm text-slate-900"
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setUnlockProject(null)}
+              className="rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-700"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={isBusy || !unlockPin.trim()}
+              className="rounded-xl bg-slate-900 px-4 py-2 text-xs font-bold text-white hover:bg-slate-800"
+            >
+              {isBusy ? 'Abriendo...' : 'Entrar a la Cajita'}
+            </button>
+          </div>
+        </form>
       </dialog>
     </section>
   );

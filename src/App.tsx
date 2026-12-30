@@ -247,9 +247,8 @@ export function App() {
       setStagedToken(undefined);
       await loadProyectosData();
       await loadDashboardData();
-      setStatusToast(
-        `📦 Cajita "${created.nombre_proyecto}" creada. Carpeta aislada: comprobantes/${created.carpeta_comprobantes}/`
-      );
+      setStatusToast(`📦 Cajita "${created.nombre_proyecto}" lista.`);
+      setActiveTab('captura');
     } catch (err) {
       setProjectError(
         err instanceof Error ? err.message : 'No se pudo crear la cajita del proyecto.'
@@ -260,11 +259,7 @@ export function App() {
     }
   };
 
-  const handleOpenProject = async (
-    project: ProyectoFiscal,
-    destination: 'captura' | 'dashboard',
-    pin?: string
-  ) => {
+  const handleSelectProject = async (project: ProyectoFiscal, pin?: string) => {
     setIsProjectBusy(true);
     setProjectError(null);
     try {
@@ -276,10 +271,10 @@ export function App() {
         await loadProyectosData();
         await loadDashboardData();
       }
-      setStatusToast(
-        `📦 Proyecto activo: ${project.nombre_proyecto} (${project.nombre_contribuyente} • ${project.rif_fiscal}).`
-      );
-      setActiveTab(destination);
+      setStatusToast(null);
+      const nextView: ActiveTab =
+        project.cantidad_facturas > 0 ? 'dashboard' : 'captura';
+      setActiveTab(nextView);
     } catch (err) {
       setProjectError(
         err instanceof Error ? err.message : 'No se pudo abrir la cajita seleccionada.'
@@ -290,16 +285,21 @@ export function App() {
     }
   };
 
-  const handleDeleteEmptyProject = async (projectId: string) => {
+  const handleDeleteCurrentEmptyProject = async () => {
+    if (!activeProject || activeProject.cantidad_facturas > 0) return;
     setIsProjectBusy(true);
     setProjectError(null);
     try {
-      await deleteProyecto(projectId);
+      await deleteProyecto(activeProject.id);
+      setDraft(null);
+      setEditingId(null);
+      setStagedToken(undefined);
       await loadProyectosData();
       await loadDashboardData();
+      setActiveTab('home');
       setStatusToast('🗑️ Cajita vacía eliminada.');
     } catch (err) {
-      setProjectError(
+      setStatusToast(
         err instanceof Error ? err.message : 'No se pudo eliminar la cajita del proyecto.'
       );
     } finally {
@@ -585,6 +585,11 @@ export function App() {
     <MobileShell
       activeTab={activeTab}
       onSelectTab={handleSelectTab}
+      onBackToHome={() => {
+        setProjectError(null);
+        setActiveTab('home');
+      }}
+      onDeleteEmptyProject={() => void handleDeleteCurrentEmptyProject()}
       onOpenPendingReview={() => {
         setEstadoFiltro('revisar');
         setActiveTab('dashboard');
@@ -595,7 +600,6 @@ export function App() {
       authRequired={authRequired}
       onLogout={() => void handleLogout()}
       activeProject={activeProject}
-      projectsCount={proyectos.length}
     >
       {statusToast && (
         <div
@@ -622,8 +626,7 @@ export function App() {
           isBusy={isProjectBusy}
           errorMessage={projectError}
           onCreateProject={handleCreateProject}
-          onOpenProject={handleOpenProject}
-          onDeleteEmptyProject={handleDeleteEmptyProject}
+          onSelectProject={handleSelectProject}
         />
       )}
 
