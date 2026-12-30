@@ -31,6 +31,7 @@ from app.services.identity_matcher import (
     TitularidadEvaluation,
     evaluate_buyer_ownership,
 )
+from app.services.image_enhancer import enhance_thermal_receipt_scan
 from app.services.ocr.extractor import InvoiceExtractorProvider
 from app.services.ocr.qr_seniat_service import (
     parse_seniat_qr_to_factura,
@@ -147,11 +148,24 @@ class FacturaApplicationService:
         filename_hint: str = "",
     ) -> ExtraccionPreviewResponse:
         raw_mime, _ = inspect_magic_bytes(payload, max_bytes=self.max_upload_bytes)
-        normalized_bytes, mime_type, sha256 = transcode_heic_to_jpeg_if_needed(
+        normalized_bytes, norm_mime, _ = transcode_heic_to_jpeg_if_needed(
             payload, raw_mime
         )
+        is_demo = filename_hint.lower().startswith("__demo_")
 
-        staged_token = self.storage.stage_upload(normalized_bytes, mime_type)
+        # 1. Ejecutamos primero el motor OCR sobre la imagen normalizada original
+        extracted = self.extractor.extract_invoice(
+            payload=normalized_bytes, mime_type=norm_mime, filename_hint=filename_hint
+        )
+        if extracted.estado == EstadoFactura.CONFIRMADA:
+            extracted = extracted.model_copy(update={"estado": EstadoFactura.REVISAR})
+
+        # 2. Aplicamos realce tipo CamScanner (letras oscuras sobre papel limpio y peso ligero en KB)
+        staged_bytes, mime_type, sha256 = enhance_thermal_receipt_scan(
+            normalized_bytes, norm_mime, is_demo=is_demo
+        )
+
+        staged_token = self.storage.stage_upload(staged_bytes, mime_type)
         self.repo.save_staged_meta(
             token=staged_token,
             owner_id=owner_id,
@@ -159,13 +173,6 @@ class FacturaApplicationService:
             sha256=sha256,
         )
 
-        extracted = self.extractor.extract_invoice(
-            payload=normalized_bytes, mime_type=mime_type, filename_hint=filename_hint
-        )
-        if extracted.estado == EstadoFactura.CONFIRMADA:
-            extracted = extracted.model_copy(update={"estado": EstadoFactura.REVISAR})
-
-        is_demo = filename_hint.lower().startswith("__demo_")
         extracted, eval_tit = self._evaluate_for_owner(
             owner_id=owner_id,
             factura=extracted,
@@ -304,8 +311,11 @@ class FacturaApplicationService:
             raw_mime, _ = inspect_magic_bytes(
                 raw_payload, max_bytes=self.max_upload_bytes
             )
-            raw_bytes, mime_type, sha256 = transcode_heic_to_jpeg_if_needed(
+            norm_bytes, norm_mime, _ = transcode_heic_to_jpeg_if_needed(
                 raw_payload, raw_mime
+            )
+            raw_bytes, mime_type, sha256 = enhance_thermal_receipt_scan(
+                norm_bytes, norm_mime, is_demo=False
             )
         else:
             raise ValueError("Se requiere staged_token o archivo adjunto del comprobante.")

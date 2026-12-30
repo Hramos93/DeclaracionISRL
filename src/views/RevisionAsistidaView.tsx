@@ -308,8 +308,13 @@ export function RevisionAsistidaView({
         <aside className="lg:col-span-5">
           <div className="sticky top-20 rounded-2xl border border-slate-200 bg-slate-900 p-3 text-white shadow-xs">
             <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5">
-              <span className="text-xs font-semibold text-slate-300">
-                Soporte Original ({mimeType || 'comprobante'})
+              <span className="inline-flex flex-wrap items-center gap-1.5 text-xs font-semibold text-slate-300">
+                <span>Soporte ({mimeType || 'comprobante'})</span>
+                {previewImageUrl && mimeType !== 'application/pdf' && (
+                  <span className="rounded-md bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300 border border-emerald-400/30">
+                    ✨ Escaneo nítido
+                  </span>
+                )}
               </span>
               {previewImageUrl && mimeType !== 'application/pdf' && (
                 <div className="flex items-center gap-1.5">

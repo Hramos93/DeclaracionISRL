@@ -376,9 +376,11 @@ export function App() {
       );
       setMotorOcrUsado(preview.motor_ocr_usado ?? null);
       setPosibleDuplicada(preview.posible_duplicada);
-      setPreviewUrl(
-        localPreviewUrl ?? getReceiptPreviewUrl({ stagedToken: preview.staged_token })
-      );
+      const enhancedServerUrl = getReceiptPreviewUrl({ stagedToken: preview.staged_token });
+      if (enhancedServerUrl && localPreviewUrl) {
+        URL.revokeObjectURL(localPreviewUrl);
+      }
+      setPreviewUrl(enhancedServerUrl ?? localPreviewUrl);
       setActiveTab('revision');
     } catch (err) {
       if (err instanceof TypeError && !file.name.startsWith('__demo_')) {
