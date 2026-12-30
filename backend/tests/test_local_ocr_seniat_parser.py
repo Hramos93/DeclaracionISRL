@@ -40,7 +40,7 @@ MH Z7C7039191
 def test_parser_ticket_real_hiper_newtons_ignora_rif_cliente_y_tarjeta_debito() -> None:
     factura = parse_venezuelan_fiscal_text(HIPER_NEWTONS_RAW_OCR)
 
-    # 1. Toma RIF del comercio (J-50395274-1) y NO el del cliente (V20211842)
+    # 1. Toma RIF del comercio (J-50395274-1) y NO el del cliente (V11111111)
     assert factura.rif_emisor == "J-50395274-1"
     assert "HIPER NEWTONS" in factura.razon_social_emisor
     assert factura.numero_factura == "00100977"

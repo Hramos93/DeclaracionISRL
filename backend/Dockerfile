@@ -11,10 +11,9 @@ RUN apt-get update \
     && groupadd -r factuve && useradd -r -g factuve factuve
 
 COPY pyproject.toml ./
-RUN pip install --no-cache-dir .
-
 COPY app ./app
 COPY db ./db
+RUN pip install --no-cache-dir .
 
 RUN mkdir -p /app/data /app/storage_local && chown -R factuve:factuve /app
 USER factuve
