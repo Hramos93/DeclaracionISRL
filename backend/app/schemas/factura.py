@@ -397,3 +397,44 @@ class UsuarioResponse(BaseModel):
     tiene_pin: bool
     es_principal: bool
     activo_en_sesion: bool = False
+
+
+class ProyectoCrearRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    nombre_proyecto: str = Field(min_length=2, max_length=120)
+    nombre_contribuyente: str = Field(min_length=3, max_length=160)
+    tipo_documento: str = Field(default="V", pattern=r"^[VEJGPvejgp]$")
+    cedula_contribuyente: str = Field(min_length=5, max_length=14)
+    nombre_responsable: str = Field(min_length=2, max_length=160)
+    color_cajita: str = Field(
+        default="emerald",
+        pattern=r"^(emerald|sky|amber|violet|rose|slate)$",
+    )
+    pin: Optional[str] = Field(default=None, min_length=4, max_length=64)
+
+
+class ProyectoActivarRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    pin: Optional[str] = Field(default=None, max_length=64)
+
+
+class ProyectoResponse(BaseModel):
+    id: str
+    nombre_proyecto: str
+    nombre_contribuyente: str
+    tipo_documento: str
+    cedula_base: str
+    rif_fiscal: str
+    nombre_responsable: str
+    carpeta_comprobantes: str
+    color_cajita: str = "emerald"
+    tiene_pin: bool = False
+    activo_en_sesion: bool = False
+    cantidad_facturas: int = 0
+    cantidad_confirmadas: int = 0
+    cantidad_por_revisar: int = 0
+    total_gastado_bs: Decimal = Decimal("0.00")
+    iva_deducible_bs: Decimal = Decimal("0.00")
+    created_at: str

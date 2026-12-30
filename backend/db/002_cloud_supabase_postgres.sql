@@ -4,6 +4,20 @@
 -- ============================================================================
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
+CREATE TABLE IF NOT EXISTS proyectos (
+    id                      VARCHAR(64) PRIMARY KEY,
+    nombre_proyecto         VARCHAR(120) NOT NULL,
+    nombre_contribuyente    VARCHAR(160) NOT NULL,
+    tipo_documento          CHAR(1) NOT NULL CHECK (tipo_documento IN ('V', 'E', 'J', 'G', 'P')),
+    cedula_base             VARCHAR(12) NOT NULL,
+    rif_fiscal              VARCHAR(14) NOT NULL,
+    nombre_responsable      VARCHAR(160) NOT NULL,
+    carpeta_comprobantes    VARCHAR(80) NOT NULL UNIQUE,
+    color_cajita            VARCHAR(20) NOT NULL DEFAULT 'emerald',
+    pin_pbkdf2_hash         VARCHAR(255),
+    created_at              TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE TABLE IF NOT EXISTS usuarios (
     id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     nombre_completo     VARCHAR(160) NOT NULL,

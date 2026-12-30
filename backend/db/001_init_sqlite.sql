@@ -4,7 +4,22 @@
 PRAGMA foreign_keys = ON;
 PRAGMA journal_mode = WAL;
 
--- 0. USUARIOS (Perfiles de Contribuyentes Titulares del IVA Deducible)
+-- 0. PROYECTOS ("CAJITAS" Fiscales con Contribuyente, Responsable y Carpeta Exclusiva)
+CREATE TABLE IF NOT EXISTS proyectos (
+    id                      TEXT PRIMARY KEY,
+    nombre_proyecto         TEXT NOT NULL,
+    nombre_contribuyente    TEXT NOT NULL,
+    tipo_documento          TEXT NOT NULL CHECK (tipo_documento IN ('V', 'E', 'J', 'G', 'P')),
+    cedula_base             TEXT NOT NULL,
+    rif_fiscal              TEXT NOT NULL,
+    nombre_responsable      TEXT NOT NULL,
+    carpeta_comprobantes    TEXT NOT NULL UNIQUE,
+    color_cajita            TEXT NOT NULL DEFAULT 'emerald',
+    pin_pbkdf2_hash         TEXT,
+    created_at              TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+
+-- 0b. USUARIOS (Perfiles de Contribuyentes Titulares del IVA Deducible)
 CREATE TABLE IF NOT EXISTS usuarios (
     id                  TEXT PRIMARY KEY,
     nombre_completo     TEXT NOT NULL,

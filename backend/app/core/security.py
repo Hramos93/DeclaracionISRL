@@ -5,7 +5,8 @@ import hashlib
 import hmac
 import re
 import time
-from typing import Protocol
+from typing import Optional, Protocol
+import unicodedata
 
 MIME_TO_EXT: dict[str, str] = {
     "image/jpeg": ".jpg",
@@ -83,14 +84,34 @@ def transcode_heic_to_jpeg_if_needed(
         ) from exc
 
 
+PROJECT_FOLDER_REGEX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{1,63}$")
+
+
+def build_safe_project_folder(nombre_proyecto: str, project_id: str) -> str:
+    """
+    Construye un nombre de carpeta física aislado y determinístico por proyecto
+    (sin PII/Cédulas y inmune a Path Traversal), ej: 'declaracion-2026_a1b2c3d4'.
+    """
+    nfkd = unicodedata.normalize("NFKD", nombre_proyecto or "")
+    ascii_only = "".join(ch for ch in nfkd if not unicodedata.combining(ch)).lower()
+    slug = re.sub(r"[^a-z0-9]+", "-", ascii_only).strip("-")[:36] or "proyecto"
+    clean_hex = re.sub(r"[^a-f0-9]", "", (project_id or "").lower())[-8:].zfill(8)
+    folder = f"{slug}_{clean_hex}"
+    if not PROJECT_FOLDER_REGEX.fullmatch(folder):
+        raise FileSecurityError("Nombre de carpeta de proyecto inválido.")
+    return folder
+
+
 def build_safe_receipt_filename(
     fecha_emision: date,
     rif_emisor: str,
     numero_factura: str,
     mime_type: str,
+    project_folder: Optional[str] = None,
 ) -> str:
     """
-    Construye el nombre canónico YYYY-MM-DD_RIF_NroFactura.ext bloqueando Path Traversal.
+    Construye la clave canónica [carpeta_proyecto/]YYYY-MM-DD_RIF_NroFactura.ext
+    aislando físicamente los comprobantes de cada proyecto y bloqueando Path Traversal.
     """
     ext = MIME_TO_EXT.get(mime_type)
     if not ext:
@@ -99,7 +120,14 @@ def build_safe_receipt_filename(
     safe_rif = re.sub(r"[^A-Z0-9-]", "", rif_emisor.upper())
     safe_num = re.sub(r"[^A-Za-z0-9_-]", "", numero_factura.strip()) or "SINDATO"
     safe_num = safe_num[:40]
-    return f"{fecha_emision.isoformat()}_{safe_rif}_{safe_num}{ext}"
+    base_name = f"{fecha_emision.isoformat()}_{safe_rif}_{safe_num}{ext}"
+
+    if project_folder:
+        clean_folder = project_folder.strip()
+        if not PROJECT_FOLDER_REGEX.fullmatch(clean_folder):
+            raise FileSecurityError("Carpeta de proyecto no permitida por política de seguridad.")
+        return f"{clean_folder}/{base_name}"
+    return base_name
 
 
 class AsyncChunkReadable(Protocol):

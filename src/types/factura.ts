@@ -92,6 +92,28 @@ export interface UsuarioPerfil {
   activo_en_sesion: boolean;
 }
 
+export type ColorCajita = 'emerald' | 'sky' | 'amber' | 'violet' | 'rose' | 'slate';
+
+export interface ProyectoFiscal {
+  id: string;
+  nombre_proyecto: string;
+  nombre_contribuyente: string;
+  tipo_documento: string;
+  cedula_base: string;
+  rif_fiscal: string;
+  nombre_responsable: string;
+  carpeta_comprobantes: string;
+  color_cajita: ColorCajita;
+  tiene_pin: boolean;
+  activo_en_sesion: boolean;
+  cantidad_facturas: number;
+  cantidad_confirmadas: number;
+  cantidad_por_revisar: number;
+  total_gastado_bs: string;
+  iva_deducible_bs: string;
+  created_at: string;
+}
+
 export interface EvaluacionTitularidadLocal {
   esValida: boolean;
   estado: 'verificado' | 'rechazado' | 'sin_perfil';

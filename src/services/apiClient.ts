@@ -1,9 +1,11 @@
 import type {
+  ColorCajita,
   DashboardMensualResponse,
   EstadoFactura,
   ExtraccionPreviewResponse,
   FacturaExtraida,
   FacturaGuardada,
+  ProyectoFiscal,
   ResumenAnualResponse,
   RubroGasto,
   TasaBcvRecord,
@@ -270,6 +272,74 @@ export async function discardStagedReceipt(stagedToken: string): Promise<void> {
     );
     if (!resp.ok && resp.status !== 204 && resp.status !== 404) {
       throw new Error(`No se pudo descartar el archivo temporal (HTTP ${resp.status}).`);
+    }
+  } finally {
+    window.clearTimeout(timeout);
+  }
+}
+
+export async function fetchProyectos(): Promise<ProyectoFiscal[]> {
+  return requestJson<ProyectoFiscal[]>(`${API_BASE}/proyectos`);
+}
+
+export async function createProyecto(params: {
+  nombre_proyecto: string;
+  nombre_contribuyente: string;
+  tipo_documento: string;
+  cedula_contribuyente: string;
+  nombre_responsable: string;
+  color_cajita?: ColorCajita;
+  pin?: string;
+}): Promise<ProyectoFiscal> {
+  return requestJson<ProyectoFiscal>(`${API_BASE}/proyectos`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      nombre_proyecto: params.nombre_proyecto,
+      nombre_contribuyente: params.nombre_contribuyente,
+      tipo_documento: params.tipo_documento,
+      cedula_contribuyente: params.cedula_contribuyente,
+      nombre_responsable: params.nombre_responsable,
+      color_cajita: params.color_cajita ?? 'emerald',
+      pin: params.pin && params.pin.trim() ? params.pin.trim() : null
+    })
+  });
+}
+
+export async function activarProyecto(params: {
+  projectId: string;
+  pin?: string;
+}): Promise<ProyectoFiscal> {
+  return requestJson<ProyectoFiscal>(
+    `${API_BASE}/proyectos/${encodeURIComponent(params.projectId)}/activar`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        pin: params.pin && params.pin.trim() ? params.pin.trim() : null
+      })
+    }
+  );
+}
+
+export async function deleteProyecto(projectId: string): Promise<void> {
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 15000);
+  try {
+    const resp = await fetch(`${API_BASE}/proyectos/${encodeURIComponent(projectId)}`, {
+      method: 'DELETE',
+      credentials: 'include',
+      signal: controller.signal
+    });
+    if (!resp.ok && resp.status !== 204) {
+      let msg = `No se pudo eliminar la cajita (HTTP ${resp.status}).`;
+      try {
+        const body = (await resp.json()) as { detail?: string };
+        if (body.detail) msg = body.detail;
+      } catch {
+        // Mantiene mensaje por defecto
+      }
+      throw new Error(msg);
     }
   } finally {
     window.clearTimeout(timeout);

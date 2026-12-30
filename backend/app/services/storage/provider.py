@@ -2,8 +2,12 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from pathlib import Path
+import re
 import time
 import uuid
+
+SAFE_FOLDER_SEG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{1,63}$")
+SAFE_FILE_SEG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,140}$")
 
 
 class ReceiptStorageProvider(ABC):
@@ -41,6 +45,12 @@ class ReceiptStorageProvider(ABC):
     def delete_receipt(self, storage_key: str) -> None:
         """Elimina del almacenamiento privado un comprobante descartado o borrado."""
 
+    def ensure_project_folder(self, folder_name: str) -> str:
+        """Garantiza la existencia de la carpeta exclusiva de comprobantes de un proyecto."""
+        if not SAFE_FOLDER_SEG_RE.fullmatch(folder_name or ""):
+            raise ValueError("Nombre de carpeta de proyecto inválido.")
+        return folder_name
+
 
 class LocalPrivateStorageProvider(ReceiptStorageProvider):
     """Almacenamiento privado fuera del directorio público web, con protección Path Traversal."""
@@ -60,6 +70,45 @@ class LocalPrivateStorageProvider(ReceiptStorageProvider):
         if candidate.parent != parent:
             raise ValueError("Acceso fuera del contenedor privado bloqueado.")
         return candidate
+
+    def _safe_receipt_path(self, storage_key: str, *, create_parent: bool = False) -> Path:
+        """
+        Resuelve rutas de comprobantes permitiendo subcarpetas aisladas de 1 nivel por proyecto
+        (<carpeta_proyecto>/<archivo.ext>) o claves planas heredadas (<archivo.ext>),
+        bloqueando estrictamente Path Traversal ('..', rutas absolutas o niveles extra).
+        """
+        if not storage_key or ".." in storage_key or "\\" in storage_key:
+            raise ValueError("Clave de almacenamiento inválida.")
+        if storage_key.startswith("/") or storage_key.endswith("/"):
+            raise ValueError("Clave de almacenamiento inválida.")
+
+        parts = storage_key.split("/")
+        if len(parts) == 1:
+            if not SAFE_FILE_SEG_RE.fullmatch(parts[0]):
+                raise ValueError("Nombre de archivo de comprobante inválido.")
+        elif len(parts) == 2:
+            if not SAFE_FOLDER_SEG_RE.fullmatch(parts[0]) or not SAFE_FILE_SEG_RE.fullmatch(
+                parts[1]
+            ):
+                raise ValueError("Ruta de carpeta de proyecto o comprobante inválida.")
+        else:
+            raise ValueError("Profundidad de carpeta no permitida.")
+
+        candidate = self.receipts_dir.joinpath(*parts).resolve()
+        if not candidate.is_relative_to(self.receipts_dir):
+            raise ValueError("Acceso fuera del contenedor privado bloqueado.")
+        if create_parent and len(parts) == 2:
+            candidate.parent.mkdir(parents=True, exist_ok=True)
+        return candidate
+
+    def ensure_project_folder(self, folder_name: str) -> str:
+        if not SAFE_FOLDER_SEG_RE.fullmatch(folder_name or ""):
+            raise ValueError("Nombre de carpeta de proyecto inválido.")
+        folder_path = (self.receipts_dir / folder_name).resolve()
+        if folder_path.parent != self.receipts_dir:
+            raise ValueError("Acceso fuera del contenedor privado bloqueado.")
+        folder_path.mkdir(parents=True, exist_ok=True)
+        return folder_name
 
     def purge_expired_staged(self, max_age_seconds: int = 7200) -> int:
         """Limpia archivos temporales _staged abandonados con antigüedad > TTL (SEC-03)."""
@@ -89,7 +138,7 @@ class LocalPrivateStorageProvider(ReceiptStorageProvider):
 
     def promote_staged(self, staged_token: str, final_key: str) -> str:
         raw = self.read_staged(staged_token)
-        dest = self._safe_path(self.receipts_dir, final_key)
+        dest = self._safe_receipt_path(final_key, create_parent=True)
         dest.write_bytes(raw)
         staged_file = self._safe_path(self.staged_dir, f"{staged_token}.bin")
         if staged_file.exists():
@@ -102,12 +151,12 @@ class LocalPrivateStorageProvider(ReceiptStorageProvider):
             staged_file.unlink()
 
     def save_receipt(self, final_key: str, payload: bytes, mime_type: str) -> str:
-        dest = self._safe_path(self.receipts_dir, final_key)
+        dest = self._safe_receipt_path(final_key, create_parent=True)
         dest.write_bytes(payload)
         return final_key
 
     def read_receipt(self, storage_key: str) -> bytes:
-        target = self._safe_path(self.receipts_dir, storage_key)
+        target = self._safe_receipt_path(storage_key, create_parent=False)
         if not target.exists():
             raise FileNotFoundError(f"Comprobante {storage_key} no encontrado.")
         return target.read_bytes()
@@ -115,14 +164,14 @@ class LocalPrivateStorageProvider(ReceiptStorageProvider):
     def rename_receipt(self, old_key: str, new_key: str) -> str:
         if old_key == new_key:
             return old_key
-        old_path = self._safe_path(self.receipts_dir, old_key)
-        new_path = self._safe_path(self.receipts_dir, new_key)
+        old_path = self._safe_receipt_path(old_key, create_parent=False)
+        new_path = self._safe_receipt_path(new_key, create_parent=True)
         if old_path.exists():
             new_path.write_bytes(old_path.read_bytes())
             old_path.unlink()
         return new_key
 
     def delete_receipt(self, storage_key: str) -> None:
-        target = self._safe_path(self.receipts_dir, storage_key)
+        target = self._safe_receipt_path(storage_key, create_parent=False)
         if target.exists():
             target.unlink()

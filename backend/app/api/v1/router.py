@@ -18,6 +18,8 @@ from app.db.repository import (
     DuplicateUserError,
     InvoiceNotFoundError,
     OwnershipMismatchError,
+    ProjectNotEmptyError,
+    ProjectNotFoundError,
 )
 from app.schemas.factura import (
     DashboardMensualResponse,
@@ -25,6 +27,9 @@ from app.schemas.factura import (
     ExtraccionPreviewResponse,
     FacturaCrearRequest,
     FacturaGuardada,
+    ProyectoActivarRequest,
+    ProyectoCrearRequest,
+    ProyectoResponse,
     QrParseRequest,
     ResumenAnualResponse,
     RubroGasto,
@@ -105,8 +110,11 @@ def get_owner_id(request: Request) -> str:
             uid = verify_signed_session_token(
                 cookie_token, _get_cookie_hmac_secret(settings)
             )
-            if uid and service.repo.get_usuario(uid) is not None:
+            if uid and service.repo.get_owner_identity(uid) is not None:
                 return uid
+        first_project = service.repo.get_first_proyecto()
+        if first_project is not None:
+            return str(first_project["id"])
         principal = service.repo.get_principal_usuario()
         if principal is not None:
             return str(principal["id"])
@@ -123,8 +131,11 @@ def get_owner_id(request: Request) -> str:
     owner = verify_signed_session_token(cookie_token, settings.session_secret)
     if not owner:
         raise HTTPException(status_code=401, detail="Sesión expirada o no autenticada.")
-    if service.repo.get_usuario(owner) is not None:
+    if service.repo.get_owner_identity(owner) is not None:
         return owner
+    first_project = service.repo.get_first_proyecto()
+    if first_project is not None:
+        return str(first_project["id"])
     principal = service.repo.get_principal_usuario()
     if principal is not None:
         return str(principal["id"])
@@ -196,6 +207,108 @@ def health_check(request: Request) -> dict[str, str]:
         "db_mode": settings.db_mode,
         "ocr_provider": settings.ocr_provider,
     }
+
+
+def _to_proyecto_response(p: dict, active_owner_id: str) -> ProyectoResponse:
+    return ProyectoResponse(
+        id=p["id"],
+        nombre_proyecto=p["nombre_proyecto"],
+        nombre_contribuyente=p["nombre_contribuyente"],
+        tipo_documento=p["tipo_documento"],
+        cedula_base=p["cedula_base"],
+        rif_fiscal=p["rif_fiscal"],
+        nombre_responsable=p["nombre_responsable"],
+        carpeta_comprobantes=p["carpeta_comprobantes"],
+        color_cajita=p["color_cajita"],
+        tiene_pin=p["tiene_pin"],
+        activo_en_sesion=(p["id"] == active_owner_id),
+        cantidad_facturas=p["cantidad_facturas"],
+        cantidad_confirmadas=p["cantidad_confirmadas"],
+        cantidad_por_revisar=p["cantidad_por_revisar"],
+        total_gastado_bs=p["total_gastado_bs"],
+        iva_deducible_bs=p["iva_deducible_bs"],
+        created_at=p["created_at"],
+    )
+
+
+@router.get("/proyectos", response_model=list[ProyectoResponse])
+def list_proyectos_endpoint(
+    service: FacturaApplicationService = Depends(get_service),
+    owner_id: str = Depends(get_owner_id),
+) -> list[ProyectoResponse]:
+    proyectos = service.repo.list_proyectos()
+    return [_to_proyecto_response(p, owner_id) for p in proyectos]
+
+
+@router.post("/proyectos", response_model=ProyectoResponse, status_code=201)
+def create_proyecto_endpoint(
+    body: ProyectoCrearRequest,
+    request: Request,
+    response: Response,
+    service: FacturaApplicationService = Depends(get_service),
+    _owner_id: str = Depends(get_owner_id),
+) -> ProyectoResponse:
+    settings = request.app.state.settings
+    enforce_rate_limit(request, "proyectos_write", settings.rate_limit_extract_per_min)
+    try:
+        created = service.create_project(
+            nombre_proyecto=body.nombre_proyecto,
+            nombre_contribuyente=body.nombre_contribuyente,
+            tipo_documento=body.tipo_documento,
+            cedula_contribuyente=body.cedula_contribuyente,
+            nombre_responsable=body.nombre_responsable,
+            color_cajita=body.color_cajita,
+            pin=body.pin,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    _set_profile_cookie(response, created["id"], settings)
+    return _to_proyecto_response(created, created["id"])
+
+
+@router.post("/proyectos/{project_id}/activar", response_model=ProyectoResponse)
+def activar_proyecto_endpoint(
+    project_id: str,
+    request: Request,
+    response: Response,
+    body: Optional[ProyectoActivarRequest] = None,
+    service: FacturaApplicationService = Depends(get_service),
+    _owner_id: str = Depends(get_owner_id),
+) -> ProyectoResponse:
+    settings = request.app.state.settings
+    enforce_rate_limit(request, "project_switch", settings.rate_limit_login_per_min)
+    target = service.repo.get_proyecto(project_id)
+    if target is None:
+        raise HTTPException(status_code=404, detail="Proyecto fiscal no encontrado.")
+
+    if target["pin_pbkdf2_hash"]:
+        candidate_pin = (body.pin if body else None) or ""
+        if not candidate_pin or not verify_user_pin(
+            candidate_pin, target["pin_pbkdf2_hash"]
+        ):
+            raise HTTPException(
+                status_code=401,
+                detail="PIN de la cajita del proyecto incorrecto o requerido.",
+            )
+
+    _set_profile_cookie(response, target["id"], settings)
+    return _to_proyecto_response(target, target["id"])
+
+
+@router.delete("/proyectos/{project_id}", status_code=204)
+def delete_proyecto_endpoint(
+    project_id: str,
+    service: FacturaApplicationService = Depends(get_service),
+    _owner_id: str = Depends(get_owner_id),
+) -> Response:
+    try:
+        service.repo.delete_proyecto_if_empty(project_id)
+    except ProjectNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ProjectNotEmptyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return Response(status_code=204)
 
 
 @router.get("/usuarios", response_model=list[UsuarioResponse])

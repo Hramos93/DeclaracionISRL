@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal
-from typing import Optional
+from pathlib import Path
+from typing import Any, Optional
 
 from app.core.security import (
     build_safe_receipt_filename,
@@ -67,8 +68,8 @@ class FacturaApplicationService:
         factura: FacturaExtraida,
         is_demo: bool = False,
     ) -> tuple[FacturaExtraida, TitularidadEvaluation]:
-        user = self.repo.get_usuario(owner_id)
-        if user is None:
+        identity = self.repo.get_owner_identity(owner_id)
+        if identity is None:
             return (
                 factura,
                 TitularidadEvaluation(
@@ -83,19 +84,60 @@ class FacturaApplicationService:
         if is_demo and not factura.cliente_documento and not factura.cliente_nombre:
             target_factura = factura.model_copy(
                 update={
-                    "cliente_nombre": user["nombre_completo"],
-                    "cliente_documento": user["rif_fiscal"],
+                    "cliente_nombre": identity["nombre_completo"],
+                    "cliente_documento": identity["rif_fiscal"],
                 }
             )
 
         evaluation = evaluate_buyer_ownership(
-            user_nombre_completo=user["nombre_completo"],
-            user_tipo_doc=user["tipo_documento"],
-            user_cedula_base=user["cedula_base"],
+            user_nombre_completo=identity["nombre_completo"],
+            user_tipo_doc=identity["tipo_documento"],
+            user_cedula_base=identity["cedula_base"],
             ticket_cliente_doc=target_factura.cliente_documento,
             ticket_cliente_nombre=target_factura.cliente_nombre,
         )
         return target_factura, evaluation
+
+    def _resolve_project_folder(self, owner_id: str) -> Optional[str]:
+        identity = self.repo.get_owner_identity(owner_id)
+        if identity and identity.get("carpeta_comprobantes"):
+            folder = str(identity["carpeta_comprobantes"])
+            self.storage.ensure_project_folder(folder)
+            return folder
+        return None
+
+    def create_project(
+        self,
+        *,
+        nombre_proyecto: str,
+        nombre_contribuyente: str,
+        tipo_documento: str,
+        cedula_contribuyente: str,
+        nombre_responsable: str,
+        color_cajita: str = "emerald",
+        pin: Optional[str] = None,
+    ) -> dict[str, Any]:
+        created = self.repo.create_proyecto(
+            nombre_proyecto=nombre_proyecto,
+            nombre_contribuyente=nombre_contribuyente,
+            tipo_documento=tipo_documento,
+            cedula_contribuyente=cedula_contribuyente,
+            nombre_responsable=nombre_responsable,
+            color_cajita=color_cajita,
+            pin=pin,
+        )
+        folder = str(created["carpeta_comprobantes"])
+        self.storage.ensure_project_folder(folder)
+
+        # Si el primer proyecto adoptó comprobantes locales previos sin carpeta, los mueve a su carpeta exclusiva
+        for f in self.repo.list_facturas(owner_id=created["id"]):
+            if "/" not in f.comprobante_storage_key:
+                new_key = f"{folder}/{Path(f.comprobante_storage_key).name}"
+                self.storage.rename_receipt(f.comprobante_storage_key, new_key)
+                self.repo.update_factura_storage_key_only(created["id"], f.id, new_key)
+
+        refreshed = self.repo.get_proyecto(created["id"])
+        return refreshed or created
 
     def extract_and_stage(
         self,
@@ -238,6 +280,7 @@ class FacturaApplicationService:
             )
 
         already_promoted = False
+        project_folder = self._resolve_project_folder(owner_id)
         if staged_token:
             try:
                 raw_bytes = self.storage.read_staged(staged_token)
@@ -250,7 +293,9 @@ class FacturaApplicationService:
                     )
             except FileNotFoundError:
                 # Recuperación resiliente si un intento previo ya había movido el archivo a comprobantes/
-                recovered = self._try_recover_promoted_receipt(validated)
+                recovered = self._try_recover_promoted_receipt(
+                    validated, project_folder=project_folder
+                )
                 if recovered is None:
                     raise
                 raw_bytes, mime_type, sha256 = recovered
@@ -272,6 +317,7 @@ class FacturaApplicationService:
             rif_emisor=validated.rif_emisor,
             numero_factura=validated.numero_factura,
             mime_type=mime_type,
+            project_folder=project_folder,
         )
 
         # Primero persistimos en BD; solo si la transacción SQL tiene éxito movemos/borramos el staging
@@ -293,7 +339,10 @@ class FacturaApplicationService:
         return saved_record
 
     def _try_recover_promoted_receipt(
-        self, factura: FacturaExtraida
+        self,
+        factura: FacturaExtraida,
+        *,
+        project_folder: Optional[str] = None,
     ) -> Optional[tuple[bytes, str, str]]:
         for candidate_mime in ("image/jpeg", "image/png", "image/webp", "application/pdf"):
             candidate_key = build_safe_receipt_filename(
@@ -301,6 +350,7 @@ class FacturaApplicationService:
                 rif_emisor=factura.rif_emisor,
                 numero_factura=factura.numero_factura,
                 mime_type=candidate_mime,
+                project_folder=project_folder,
             )
             try:
                 raw = self.storage.read_receipt(candidate_key)
@@ -329,12 +379,14 @@ class FacturaApplicationService:
             )
         current = self.repo.get_factura(owner_id, factura_id)
         tasa = self._resolve_or_override_tasa(validated.fecha_emision, tasa_bcv_override)
+        project_folder = self._resolve_project_folder(owner_id)
 
         new_key = build_safe_receipt_filename(
             fecha_emision=validated.fecha_emision,
             rif_emisor=validated.rif_emisor,
             numero_factura=validated.numero_factura,
             mime_type=current.comprobante_mime_type,
+            project_folder=project_folder,
         )
         if new_key != current.comprobante_storage_key:
             self.storage.rename_receipt(current.comprobante_storage_key, new_key)

@@ -1,18 +1,18 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { PinLoginView } from './components/auth/PinLoginView';
 import { MobileShell, type ActiveTab } from './components/layout/MobileShell';
-import { PerfilContribuyenteModal } from './components/user/PerfilContribuyenteModal';
 import {
-  activarUsuario,
-  createUsuario,
+  activarProyecto,
+  createProyecto,
   deleteFactura,
+  deleteProyecto,
   discardStagedReceipt,
   extractReceiptFile,
   fetchAuthStatus,
   fetchDashboardMensual,
   fetchFacturas,
+  fetchProyectos,
   fetchTasaBcvStatus,
-  fetchUsuarios,
   getReceiptPreviewUrl,
   loginWithPin,
   logoutSession,
@@ -27,20 +27,23 @@ import {
   removeOfflineReceipt
 } from './utils/offlineQueue';
 import type {
+  ColorCajita,
   DashboardMensualResponse,
   EstadoFactura,
   FacturaExtraida,
   FacturaGuardada,
+  ProyectoFiscal,
   RubroGasto,
   UsuarioPerfil
 } from './types/factura';
 import { CapturaView } from './views/CapturaView';
 import { DashboardMensualView } from './views/DashboardMensualView';
+import { HomeProyectosView } from './views/HomeProyectosView';
 import { RevisionAsistidaView } from './views/RevisionAsistidaView';
 
 export function App() {
   const now = new Date();
-  const [activeTab, setActiveTab] = useState<ActiveTab>('captura');
+  const [activeTab, setActiveTab] = useState<ActiveTab>('home');
 
   // Seguridad Cloud (SEC-01) y Resiliencia Offline (SWE-03)
   const [authRequired, setAuthRequired] = useState(false);
@@ -52,12 +55,30 @@ export function App() {
   );
   const [offlineQueuedCount, setOfflineQueuedCount] = useState<number>(0);
 
-  // Perfiles de Contribuyentes Titulares del IVA
-  const [usuarios, setUsuarios] = useState<UsuarioPerfil[]>([]);
-  const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
-  const [isUserBusy, setIsUserBusy] = useState(false);
-  const [userModalError, setUserModalError] = useState<string | null>(null);
-  const activeUser = usuarios.find((u) => u.activo_en_sesion) ?? usuarios[0] ?? null;
+  // Proyectos Fiscales ("Cajitas" con Contribuyente, Responsable y Carpeta Aislada)
+  const [proyectos, setProyectos] = useState<ProyectoFiscal[]>([]);
+  const [isProjectBusy, setIsProjectBusy] = useState(false);
+  const [projectError, setProjectError] = useState<string | null>(null);
+
+  const activeProject = useMemo(
+    () => proyectos.find((p) => p.activo_en_sesion) ?? proyectos[0] ?? null,
+    [proyectos]
+  );
+
+  // Perfil equivalente del contribuyente titular de la cajita activa para el validador SENIAT
+  const activeOwnerProfile = useMemo<UsuarioPerfil | null>(() => {
+    if (!activeProject) return null;
+    return {
+      id: activeProject.id,
+      nombre_completo: activeProject.nombre_contribuyente,
+      tipo_documento: activeProject.tipo_documento,
+      cedula_base: activeProject.cedula_base,
+      rif_fiscal: activeProject.rif_fiscal,
+      tiene_pin: activeProject.tiene_pin,
+      es_principal: true,
+      activo_en_sesion: true
+    };
+  }, [activeProject]);
 
   // Estado de extracción / revisión asistida
   const [isExtracting, setIsExtracting] = useState(false);
@@ -109,6 +130,15 @@ export function App() {
     }
   }, [todayIso]);
 
+  const loadProyectosData = useCallback(async () => {
+    try {
+      const list = await fetchProyectos();
+      setProyectos(list);
+    } catch {
+      // Silencioso si el backend local aún no está iniciado
+    }
+  }, []);
+
   const loadDashboardData = useCallback(async () => {
     setIsLoadingDashboard(true);
     try {
@@ -118,7 +148,6 @@ export function App() {
       ]);
       setDashboard(dashResp);
       setFacturas(listResp);
-      // Si alguna factura aún tiene tasa semilla antigua (< 100 Bs.), permite refrescar desde el dashboard
       const hasLegacySeedInvoice = listResp.some((f) => Number(f.tasa_bcv_aplicada) < 100);
       if (hasLegacySeedInvoice) {
         setTasaHoyDisponible(false);
@@ -159,24 +188,12 @@ export function App() {
     };
   }, [refreshOfflineCount]);
 
-  const loadUsuariosData = useCallback(async () => {
-    try {
-      const list = await fetchUsuarios();
-      setUsuarios(list);
-      if (list.length === 0) {
-        setIsProfileModalOpen(true);
-      }
-    } catch {
-      // Silencioso si el backend local aún no está iniciado
-    }
-  }, []);
-
   useEffect(() => {
     if (authenticated) {
-      void loadUsuariosData();
+      void loadProyectosData();
       void loadDashboardData();
     }
-  }, [authenticated, loadUsuariosData, loadDashboardData]);
+  }, [authenticated, loadProyectosData, loadDashboardData]);
 
   // Verifica en SQLite si la fecha de emisión de la factura en revisión ya tiene tasa BCV
   const draftFechaEmision = draft?.fecha_emision;
@@ -200,6 +217,95 @@ export function App() {
       active = false;
     };
   }, [draftFechaEmision]);
+
+  const handleSelectTab = (tab: ActiveTab) => {
+    if (tab !== 'home' && proyectos.length === 0) {
+      setStatusToast(
+        '📦 Primero crea una Cajita de Proyecto (Contribuyente y Responsable) en Inicio.'
+      );
+      setActiveTab('home');
+      return;
+    }
+    setActiveTab(tab);
+  };
+
+  const handleCreateProject = async (params: {
+    nombre_proyecto: string;
+    nombre_contribuyente: string;
+    tipo_documento: string;
+    cedula_contribuyente: string;
+    nombre_responsable: string;
+    color_cajita: ColorCajita;
+    pin?: string;
+  }) => {
+    setIsProjectBusy(true);
+    setProjectError(null);
+    try {
+      const created = await createProyecto(params);
+      setDraft(null);
+      setEditingId(null);
+      setStagedToken(undefined);
+      await loadProyectosData();
+      await loadDashboardData();
+      setStatusToast(
+        `📦 Cajita "${created.nombre_proyecto}" creada. Carpeta aislada: comprobantes/${created.carpeta_comprobantes}/`
+      );
+    } catch (err) {
+      setProjectError(
+        err instanceof Error ? err.message : 'No se pudo crear la cajita del proyecto.'
+      );
+      throw err;
+    } finally {
+      setIsProjectBusy(false);
+    }
+  };
+
+  const handleOpenProject = async (
+    project: ProyectoFiscal,
+    destination: 'captura' | 'dashboard',
+    pin?: string
+  ) => {
+    setIsProjectBusy(true);
+    setProjectError(null);
+    try {
+      if (project.id !== activeProject?.id || pin) {
+        await activarProyecto({ projectId: project.id, pin });
+        setDraft(null);
+        setEditingId(null);
+        setStagedToken(undefined);
+        await loadProyectosData();
+        await loadDashboardData();
+      }
+      setStatusToast(
+        `📦 Proyecto activo: ${project.nombre_proyecto} (${project.nombre_contribuyente} • ${project.rif_fiscal}).`
+      );
+      setActiveTab(destination);
+    } catch (err) {
+      setProjectError(
+        err instanceof Error ? err.message : 'No se pudo abrir la cajita seleccionada.'
+      );
+      throw err;
+    } finally {
+      setIsProjectBusy(false);
+    }
+  };
+
+  const handleDeleteEmptyProject = async (projectId: string) => {
+    setIsProjectBusy(true);
+    setProjectError(null);
+    try {
+      await deleteProyecto(projectId);
+      await loadProyectosData();
+      await loadDashboardData();
+      setStatusToast('🗑️ Cajita vacía eliminada.');
+    } catch (err) {
+      setProjectError(
+        err instanceof Error ? err.message : 'No se pudo eliminar la cajita del proyecto.'
+      );
+    } finally {
+      setIsProjectBusy(false);
+    }
+  };
 
   const handleRefreshTasaForDate = async (fechaIso: string) => {
     setIsRefreshingTasa(true);
@@ -233,6 +339,12 @@ export function App() {
   };
 
   const handleUploadFile = async (file: File, localPreviewUrl: string | null) => {
+    if (!activeProject) {
+      setStatusToast('📦 Primero crea o abre una Cajita de Proyecto en Inicio.');
+      setActiveTab('home');
+      return;
+    }
+
     setIsExtracting(true);
     setExtractError(null);
     setSaveError(null);
@@ -297,6 +409,12 @@ export function App() {
   };
 
   const handleScanQrPayload = async (rawQr: string) => {
+    if (!activeProject) {
+      setStatusToast('📦 Primero crea o abre una Cajita de Proyecto en Inicio.');
+      setActiveTab('home');
+      return;
+    }
+
     setIsExtracting(true);
     setExtractError(null);
     setSaveError(null);
@@ -346,56 +464,6 @@ export function App() {
     setAuthenticated(false);
   };
 
-  const handleCreateUsuario = async (params: {
-    nombre_completo: string;
-    tipo_documento: string;
-    cedula: string;
-    pin?: string;
-  }) => {
-    setIsUserBusy(true);
-    setUserModalError(null);
-    try {
-      const created = await createUsuario(params);
-      await loadUsuariosData();
-      await loadDashboardData();
-      setIsProfileModalOpen(false);
-      setStatusToast(
-        `👤 Contribuyente activo: ${created.nombre_completo} (${created.rif_fiscal}).`
-      );
-    } catch (err) {
-      setUserModalError(
-        err instanceof Error ? err.message : 'No se pudo crear el perfil de contribuyente.'
-      );
-      throw err;
-    } finally {
-      setIsUserBusy(false);
-    }
-  };
-
-  const handleSwitchUsuario = async (userId: string, pin?: string) => {
-    setIsUserBusy(true);
-    setUserModalError(null);
-    try {
-      const activated = await activarUsuario({ userId, pin });
-      setDraft(null);
-      setEditingId(null);
-      setStagedToken(undefined);
-      await loadUsuariosData();
-      await loadDashboardData();
-      setIsProfileModalOpen(false);
-      setStatusToast(
-        `👤 Sesión cambiada a ${activated.nombre_completo} (${activated.rif_fiscal}).`
-      );
-    } catch (err) {
-      setUserModalError(
-        err instanceof Error ? err.message : 'No se pudo activar el perfil seleccionado.'
-      );
-      throw err;
-    } finally {
-      setIsUserBusy(false);
-    }
-  };
-
   const handleDiscardDraft = async () => {
     if (stagedToken) {
       try {
@@ -443,10 +511,10 @@ export function App() {
       setStagedToken(undefined);
       setStatusToast(
         saved.estado === 'confirmada'
-          ? `Factura #${saved.numero_factura} confirmada (+Bs. ${saved.iva_deducible_bs} de IVA deducible).`
+          ? `Factura #${saved.numero_factura} confirmada en "${activeProject?.nombre_proyecto ?? 'Proyecto'}" (+Bs. ${saved.iva_deducible_bs} IVA).`
           : `Factura #${saved.numero_factura} guardada en estado "Por Revisar".`
       );
-      await loadDashboardData();
+      await Promise.all([loadProyectosData(), loadDashboardData()]);
       setActiveTab('dashboard');
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : 'No se pudo guardar la factura.');
@@ -497,7 +565,7 @@ export function App() {
     try {
       await deleteFactura(facturaId);
       setStatusToast('Comprobante eliminado correctamente.');
-      await loadDashboardData();
+      await Promise.all([loadProyectosData(), loadDashboardData()]);
     } catch (err) {
       setStatusToast(err instanceof Error ? err.message : 'No se pudo eliminar el comprobante.');
     }
@@ -516,7 +584,7 @@ export function App() {
   return (
     <MobileShell
       activeTab={activeTab}
-      onSelectTab={setActiveTab}
+      onSelectTab={handleSelectTab}
       onOpenPendingReview={() => {
         setEstadoFiltro('revisar');
         setActiveTab('dashboard');
@@ -526,11 +594,8 @@ export function App() {
       isOnline={isOnline}
       authRequired={authRequired}
       onLogout={() => void handleLogout()}
-      activeUser={activeUser}
-      onOpenProfileModal={() => {
-        setUserModalError(null);
-        setIsProfileModalOpen(true);
-      }}
+      activeProject={activeProject}
+      projectsCount={proyectos.length}
     >
       {statusToast && (
         <div
@@ -548,6 +613,18 @@ export function App() {
             ✕
           </button>
         </div>
+      )}
+
+      {activeTab === 'home' && (
+        <HomeProyectosView
+          proyectos={proyectos}
+          activeProject={activeProject}
+          isBusy={isProjectBusy}
+          errorMessage={projectError}
+          onCreateProject={handleCreateProject}
+          onOpenProject={handleOpenProject}
+          onDeleteEmptyProject={handleDeleteEmptyProject}
+        />
       )}
 
       {activeTab === 'captura' && (
@@ -576,11 +653,9 @@ export function App() {
           posibleDuplicada={posibleDuplicada}
           isSaving={isSaving}
           saveError={saveError}
-          activeUser={activeUser}
-          onOpenProfileModal={() => {
-            setUserModalError(null);
-            setIsProfileModalOpen(true);
-          }}
+          activeUser={activeOwnerProfile}
+          activeProject={activeProject}
+          onOpenProfileModal={() => setActiveTab('home')}
           onDiscardDraft={handleDiscardDraft}
           onChangeDraft={setDraft}
           onChangeTasaBcv={setTasaBcv}
@@ -613,17 +688,6 @@ export function App() {
           onDeleteFactura={handleDeleteExisting}
         />
       )}
-
-      <PerfilContribuyenteModal
-        isOpen={isProfileModalOpen}
-        usuarios={usuarios}
-        activeUser={activeUser}
-        isBusy={isUserBusy}
-        errorMessage={userModalError}
-        onClose={() => setIsProfileModalOpen(false)}
-        onCreateUser={handleCreateUsuario}
-        onSwitchUser={handleSwitchUsuario}
-      />
     </MobileShell>
   );
 }

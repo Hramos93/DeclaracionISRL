@@ -9,6 +9,7 @@ import time
 from typing import Any, Optional
 import uuid
 
+from app.core.security import build_safe_project_folder
 from app.db.turso_client import TursoHttpConnection
 
 from app.schemas.factura import (
@@ -46,6 +47,14 @@ class DuplicateUserError(ValueError):
 
 class UserNotFoundError(LookupError):
     """Perfil de usuario contribuyente no encontrado."""
+
+
+class ProjectNotFoundError(LookupError):
+    """Proyecto fiscal (cajita) no encontrado."""
+
+
+class ProjectNotEmptyError(ValueError):
+    """No se puede eliminar una cajita que contiene facturas registradas."""
 
 
 class FactuVERepository:
@@ -429,6 +438,265 @@ class FactuVERepository:
             "pin_pbkdf2_hash": str(row["pin_pbkdf2_hash"]) if row["pin_pbkdf2_hash"] else None,
             "tiene_pin": bool(row["pin_pbkdf2_hash"]),
             "es_principal": bool(int(row["es_principal"])),
+        }
+
+    # ------------------------------------------------------------------
+    # Proyectos Fiscales ("Cajitas" con Contribuyente, Responsable y Carpeta Exclusiva)
+    # ------------------------------------------------------------------
+    def create_proyecto(
+        self,
+        *,
+        nombre_proyecto: str,
+        nombre_contribuyente: str,
+        tipo_documento: str,
+        cedula_contribuyente: str,
+        nombre_responsable: str,
+        color_cajita: str = "emerald",
+        pin: Optional[str] = None,
+    ) -> dict[str, Any]:
+        proy_limpio = " ".join(nombre_proyecto.strip().split())
+        contrib_limpio = " ".join(nombre_contribuyente.strip().split())
+        resp_limpio = " ".join(nombre_responsable.strip().split())
+        if len(proy_limpio) < 2:
+            raise ValueError("El nombre del proyecto debe tener al menos 2 caracteres.")
+        if len(contrib_limpio) < 3:
+            raise ValueError("El nombre del contribuyente debe tener al menos 3 caracteres.")
+        if len(resp_limpio) < 2:
+            raise ValueError("El nombre del responsable debe tener al menos 2 caracteres.")
+
+        letra = tipo_documento.strip().upper()
+        cedula_base, rif_fiscal = compute_personal_rif(letra, cedula_contribuyente)
+        pin_hash = hash_user_pin(pin) if pin and pin.strip() else None
+        project_id = f"prj_{uuid.uuid4().hex[:16]}"
+        carpeta = build_safe_project_folder(proy_limpio, project_id)
+        color_val = (
+            color_cajita
+            if color_cajita in ("emerald", "sky", "amber", "violet", "rose", "slate")
+            else "emerald"
+        )
+
+        conn = self._connect()
+        try:
+            cnt_row = conn.execute("SELECT COUNT(*) AS cnt FROM proyectos").fetchone()
+            is_first_project = int(cnt_row["cnt"]) == 0 if cnt_row else True
+
+            conn.execute(
+                """
+                INSERT INTO proyectos (
+                    id, nombre_proyecto, nombre_contribuyente, tipo_documento,
+                    cedula_base, rif_fiscal, nombre_responsable, carpeta_comprobantes,
+                    color_cajita, pin_pbkdf2_hash
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    project_id,
+                    proy_limpio,
+                    contrib_limpio,
+                    letra,
+                    cedula_base,
+                    rif_fiscal,
+                    resp_limpio,
+                    carpeta,
+                    color_val,
+                    pin_hash,
+                ),
+            )
+
+            if is_first_project:
+                conn.execute(
+                    """
+                    UPDATE facturas
+                    SET owner_id = ?
+                    WHERE owner_id IN ('owner-principal-ve', 'local-owner')
+                    """,
+                    (project_id,),
+                )
+            conn.commit()
+        finally:
+            self._close_if_ephemeral(conn)
+
+        created = self.get_proyecto(project_id)
+        if created is None:
+            raise RuntimeError("No fue posible recuperar la cajita del proyecto recién creado.")
+        return created
+
+    def _compute_project_stats_map(self, conn: Any) -> dict[str, dict[str, Any]]:
+        rows = conn.execute(
+            """
+            SELECT owner_id, estado, tipo_documento, total_bs, iva_deducible_bs
+            FROM facturas
+            """
+        ).fetchall()
+        stats: dict[str, dict[str, Any]] = {}
+        for r in rows:
+            oid = str(r["owner_id"])
+            bucket = stats.setdefault(
+                oid,
+                {
+                    "cantidad_facturas": 0,
+                    "cantidad_confirmadas": 0,
+                    "cantidad_por_revisar": 0,
+                    "total_gastado_bs": Decimal("0.00"),
+                    "iva_deducible_bs": Decimal("0.00"),
+                },
+            )
+            bucket["cantidad_facturas"] += 1
+            est = str(r["estado"])
+            sign = (
+                Decimal("-1")
+                if str(r["tipo_documento"]) == TipoDocumentoFiscal.NOTA_CREDITO.value
+                else Decimal("1")
+            )
+            if est == EstadoFactura.CONFIRMADA.value:
+                bucket["cantidad_confirmadas"] += 1
+                bucket["total_gastado_bs"] += Decimal(str(r["total_bs"])) * sign
+                bucket["iva_deducible_bs"] += Decimal(str(r["iva_deducible_bs"])) * sign
+            elif est == EstadoFactura.REVISAR.value:
+                bucket["cantidad_por_revisar"] += 1
+        return stats
+
+    def list_proyectos(self) -> list[dict[str, Any]]:
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                """
+                SELECT id, nombre_proyecto, nombre_contribuyente, tipo_documento,
+                       cedula_base, rif_fiscal, nombre_responsable, carpeta_comprobantes,
+                       color_cajita, pin_pbkdf2_hash, created_at
+                FROM proyectos
+                ORDER BY created_at DESC
+                """
+            ).fetchall()
+            stats_map = self._compute_project_stats_map(conn)
+            return [self._row_to_proyecto(r, stats_map.get(str(r["id"]))) for r in rows]
+        finally:
+            self._close_if_ephemeral(conn)
+
+    def get_proyecto(self, project_id: str) -> Optional[dict[str, Any]]:
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                """
+                SELECT id, nombre_proyecto, nombre_contribuyente, tipo_documento,
+                       cedula_base, rif_fiscal, nombre_responsable, carpeta_comprobantes,
+                       color_cajita, pin_pbkdf2_hash, created_at
+                FROM proyectos
+                WHERE id = ?
+                LIMIT 1
+                """,
+                (project_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            stats_map = self._compute_project_stats_map(conn)
+            return self._row_to_proyecto(row, stats_map.get(str(row["id"])))
+        finally:
+            self._close_if_ephemeral(conn)
+
+    def get_first_proyecto(self) -> Optional[dict[str, Any]]:
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                """
+                SELECT id, nombre_proyecto, nombre_contribuyente, tipo_documento,
+                       cedula_base, rif_fiscal, nombre_responsable, carpeta_comprobantes,
+                       color_cajita, pin_pbkdf2_hash, created_at
+                FROM proyectos
+                ORDER BY created_at ASC
+                LIMIT 1
+                """
+            ).fetchone()
+            if row is None:
+                return None
+            stats_map = self._compute_project_stats_map(conn)
+            return self._row_to_proyecto(row, stats_map.get(str(row["id"])))
+        finally:
+            self._close_if_ephemeral(conn)
+
+    def delete_proyecto_if_empty(self, project_id: str) -> None:
+        existing = self.get_proyecto(project_id)
+        if existing is None:
+            raise ProjectNotFoundError("Proyecto no encontrado.")
+        if int(existing["cantidad_facturas"]) > 0:
+            raise ProjectNotEmptyError(
+                "No se puede eliminar una cajita con comprobantes guardados. Elimina primero sus facturas si deseas borrarla."
+            )
+        conn = self._connect()
+        try:
+            conn.execute("DELETE FROM proyectos WHERE id = ?", (project_id,))
+            conn.commit()
+        finally:
+            self._close_if_ephemeral(conn)
+
+    def update_factura_storage_key_only(
+        self, owner_id: str, factura_id: str, new_storage_key: str
+    ) -> None:
+        conn = self._connect()
+        try:
+            conn.execute(
+                """
+                UPDATE facturas
+                SET comprobante_storage_key = ?
+                WHERE id = ? AND owner_id = ?
+                """,
+                (new_storage_key, factura_id, owner_id),
+            )
+            conn.commit()
+        finally:
+            self._close_if_ephemeral(conn)
+
+    def get_owner_identity(self, owner_id: str) -> Optional[dict[str, Any]]:
+        proj = self.get_proyecto(owner_id)
+        if proj is not None:
+            return {
+                "kind": "proyecto",
+                "id": proj["id"],
+                "nombre_completo": proj["nombre_contribuyente"],
+                "tipo_documento": proj["tipo_documento"],
+                "cedula_base": proj["cedula_base"],
+                "rif_fiscal": proj["rif_fiscal"],
+                "carpeta_comprobantes": proj["carpeta_comprobantes"],
+                "nombre_proyecto": proj["nombre_proyecto"],
+                "nombre_responsable": proj["nombre_responsable"],
+            }
+        usr = self.get_usuario(owner_id)
+        if usr is not None:
+            return {
+                "kind": "usuario",
+                "id": usr["id"],
+                "nombre_completo": usr["nombre_completo"],
+                "tipo_documento": usr["tipo_documento"],
+                "cedula_base": usr["cedula_base"],
+                "rif_fiscal": usr["rif_fiscal"],
+                "carpeta_comprobantes": None,
+            }
+        return None
+
+    @staticmethod
+    def _row_to_proyecto(row: Any, st: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+        agg = st or {}
+        return {
+            "id": str(row["id"]),
+            "nombre_proyecto": str(row["nombre_proyecto"]),
+            "nombre_contribuyente": str(row["nombre_contribuyente"]),
+            "tipo_documento": str(row["tipo_documento"]),
+            "cedula_base": str(row["cedula_base"]),
+            "rif_fiscal": str(row["rif_fiscal"]),
+            "nombre_responsable": str(row["nombre_responsable"]),
+            "carpeta_comprobantes": str(row["carpeta_comprobantes"]),
+            "color_cajita": str(row["color_cajita"] or "emerald"),
+            "pin_pbkdf2_hash": str(row["pin_pbkdf2_hash"]) if row["pin_pbkdf2_hash"] else None,
+            "tiene_pin": bool(row["pin_pbkdf2_hash"]),
+            "cantidad_facturas": int(agg.get("cantidad_facturas", 0)),
+            "cantidad_confirmadas": int(agg.get("cantidad_confirmadas", 0)),
+            "cantidad_por_revisar": int(agg.get("cantidad_por_revisar", 0)),
+            "total_gastado_bs": quantize_money(
+                Decimal(str(agg.get("total_gastado_bs", Decimal("0.00"))))
+            ),
+            "iva_deducible_bs": quantize_money(
+                Decimal(str(agg.get("iva_deducible_bs", Decimal("0.00"))))
+            ),
+            "created_at": str(row["created_at"]),
         }
 
     # ------------------------------------------------------------------

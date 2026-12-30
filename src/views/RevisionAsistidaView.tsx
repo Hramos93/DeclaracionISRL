@@ -13,6 +13,7 @@ import {
   type RubroGasto,
   type TipoAlicuotaItem,
   type TipoDocumentoFiscal,
+  type ProyectoFiscal,
   type UsuarioPerfil
 } from '../types/factura';
 
@@ -30,6 +31,7 @@ interface RevisionAsistidaViewProps {
   isSaving: boolean;
   saveError: string | null;
   activeUser: UsuarioPerfil | null;
+  activeProject?: ProyectoFiscal | null;
   onOpenProfileModal: () => void;
   onDiscardDraft: () => Promise<void>;
   onChangeDraft: (updated: FacturaExtraida) => void;
@@ -53,6 +55,7 @@ export function RevisionAsistidaView({
   isSaving,
   saveError,
   activeUser,
+  activeProject = null,
   onOpenProfileModal,
   onDiscardDraft,
   onChangeDraft,
@@ -224,12 +227,20 @@ export function RevisionAsistidaView({
           role="status"
           className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-300 bg-emerald-50/90 px-4 py-3 text-xs text-emerald-950"
         >
-          <div>
-            <strong className="font-bold">🛡️ Titularidad Verificada del Contribuyente:</strong>{' '}
-            Factura emitida a <strong>{draft.cliente_nombre}</strong> (
-            <span className="font-mono">{draft.cliente_documento}</span>) — coincide con{' '}
-            <strong>{activeUser.nombre_completo}</strong> (
-            <span className="font-mono">{activeUser.rif_fiscal}</span>).
+          <div className="space-y-0.5">
+            <div>
+              <strong className="font-bold">🛡️ Titularidad Verificada del Contribuyente:</strong>{' '}
+              Factura emitida a <strong>{draft.cliente_nombre}</strong> (
+              <span className="font-mono">{draft.cliente_documento}</span>) — coincide con{' '}
+              <strong>{activeUser.nombre_completo}</strong> (
+              <span className="font-mono">{activeUser.rif_fiscal}</span>).
+            </div>
+            {activeProject && (
+              <div className="font-mono text-[11px] text-emerald-800">
+                📦 Cajita: <strong>{activeProject.nombre_proyecto}</strong> • 📁 Destino aislado:{' '}
+                comprobantes/{activeProject.carpeta_comprobantes}/
+              </div>
+            )}
           </div>
           <span className="rounded-full bg-emerald-700 px-2.5 py-0.5 text-[11px] font-bold text-white">
             Titular Válido
@@ -258,7 +269,7 @@ export function RevisionAsistidaView({
                 onClick={onOpenProfileModal}
                 className="rounded-xl border border-red-300 bg-white px-3 py-2 text-xs font-bold text-red-900 hover:bg-red-100"
               >
-                👤 {activeUser ? 'Cambiar Usuario' : 'Registrar Usuario'}
+                📦 {activeProject ? 'Cambiar de Proyecto' : 'Seleccionar Proyecto'}
               </button>
               <button
                 type="button"
