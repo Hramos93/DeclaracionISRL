@@ -35,7 +35,13 @@ CREATE TABLE IF NOT EXISTS usuarios (
 -- 1. CATEGORIAS
 CREATE TABLE IF NOT EXISTS categorias (
     id              INTEGER PRIMARY KEY AUTOINCREMENT,
-    slug            TEXT NOT NULL UNIQUE CHECK (slug IN ('alimentos', 'ropa', 'calzado', 'mixto', 'otros')),
+    slug            TEXT NOT NULL UNIQUE CHECK (
+                        slug IN (
+                            'alimentos', 'ropa', 'calzado',
+                            'salud_hcm', 'educacion', 'vivienda', 'operativo_actividad',
+                            'mixto', 'otros'
+                        )
+                    ),
     nombre          TEXT NOT NULL,
     es_deducible_pf INTEGER NOT NULL DEFAULT 1 CHECK (es_deducible_pf IN (0, 1)),
     descripcion     TEXT,
@@ -164,10 +170,27 @@ CREATE TABLE IF NOT EXISTS api_rate_limits (
     PRIMARY KEY (ip_sha256, bucket, window_epoch)
 );
 
+-- 8. PERFILES_ISLR_ANUAL (Parámetros anuales de Ingresos, Retenciones ARC, UT y Cargas por Cajita)
+CREATE TABLE IF NOT EXISTS perfiles_islr_anual (
+    owner_id                    TEXT NOT NULL,
+    anio                        INTEGER NOT NULL CHECK (anio >= 2000 AND anio <= 2100),
+    ingresos_brutos_bs          NUMERIC NOT NULL DEFAULT 0.00 CHECK (ingresos_brutos_bs >= 0),
+    retenciones_arc_bs          NUMERIC NOT NULL DEFAULT 0.00 CHECK (retenciones_arc_bs >= 0),
+    cargas_familiares           INTEGER NOT NULL DEFAULT 0 CHECK (cargas_familiares >= 0 AND cargas_familiares <= 20),
+    valor_ut_bs                 NUMERIC NOT NULL DEFAULT 9.00 CHECK (valor_ut_bs > 0),
+    incluir_iva_en_desgravamen  INTEGER NOT NULL DEFAULT 1 CHECK (incluir_iva_en_desgravamen IN (0, 1)),
+    updated_at                  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    PRIMARY KEY (owner_id, anio)
+);
+
 -- Semillas iniciales idempotentes
 INSERT OR IGNORE INTO categorias (slug, nombre, es_deducible_pf, descripcion) VALUES
     ('alimentos', 'Alimentos y Supermercado', 1, 'Compras de alimentos exentos y gravados'),
     ('ropa', 'Ropa y Textiles', 1, 'Prendas de vestir gravadas con IVA'),
     ('calzado', 'Calzado', 1, 'Calzado personal y familiar'),
+    ('salud_hcm', 'Salud, HCM y Odontología (ISLR)', 1, 'Desgravamen Art. 60: servicios médicos, odontológicos, hospitalización y pólizas HCM'),
+    ('educacion', 'Educación e Institutos (ISLR)', 1, 'Desgravamen Art. 60: colegios, universidades e institutos docentes en el país'),
+    ('vivienda', 'Vivienda Principal (ISLR)', 1, 'Desgravamen Art. 60: canon de alquiler o intereses de préstamo de vivienda principal'),
+    ('operativo_actividad', 'Costo / Gasto Operativo (ISLR)', 1, 'Deducción Art. 27: gastos normales y necesarios de actividad profesional o mercantil'),
     ('mixto', 'Gasto Mixto', 1, 'Tickets con múltiples rubros combinados'),
     ('otros', 'Otros Gastos Documentados', 1, 'Servicios y otros comprobantes fiscales');

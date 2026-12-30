@@ -48,6 +48,10 @@ const MESES = [
 
 const FILTROS_RUBRO: Array<{ value: RubroGasto | null; label: string }> = [
   { value: null, label: 'Todos' },
+  { value: 'salud_hcm', label: '🏥 Salud/HCM' },
+  { value: 'educacion', label: '🎓 Educación' },
+  { value: 'vivienda', label: '🏠 Vivienda' },
+  { value: 'operativo_actividad', label: '💼 Operativo' },
   { value: 'alimentos', label: 'Alimentos' },
   { value: 'ropa', label: 'Ropa' },
   { value: 'calzado', label: 'Calzado' },

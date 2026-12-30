@@ -5,9 +5,11 @@ import type {
   ExtraccionPreviewResponse,
   FacturaExtraida,
   FacturaGuardada,
+  PerfilIslrAnualInput,
   ProyectoFiscal,
   ResumenAnualResponse,
   RubroGasto,
+  SimulacionIslrAnualResponse,
   TasaBcvRecord,
   TasaBcvStatusResponse,
   UsuarioPerfil
@@ -140,6 +142,23 @@ export async function fetchDashboardMensual(params: {
 
 export async function fetchResumenAnual(anio: number): Promise<ResumenAnualResponse> {
   return requestJson<ResumenAnualResponse>(`${API_BASE}/dashboard/${anio}/anual`);
+}
+
+export async function fetchSimulacionIslrAnual(
+  anio: number
+): Promise<SimulacionIslrAnualResponse> {
+  return requestJson<SimulacionIslrAnualResponse>(`${API_BASE}/islr/${anio}`);
+}
+
+export async function updatePerfilIslrAnual(
+  anio: number,
+  payload: PerfilIslrAnualInput
+): Promise<SimulacionIslrAnualResponse> {
+  return requestJson<SimulacionIslrAnualResponse>(`${API_BASE}/islr/${anio}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
 }
 
 export async function fetchTasasBcvList(): Promise<TasaBcvRecord[]> {

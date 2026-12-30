@@ -105,6 +105,7 @@ class FactuVERepository:
         ddl = SQL_INIT_PATH.read_text(encoding="utf-8")
         conn = self._connect()
         try:
+            self._migrate_categorias_islr_slugs_if_needed(conn)
             self._migrate_legacy_facturas_schema_if_needed(conn, ddl)
             conn.executescript(ddl)
             self._migrate_buyer_columns_if_needed(conn)
@@ -136,6 +137,54 @@ class FactuVERepository:
             conn.commit()
         finally:
             self._close_if_ephemeral(conn)
+
+    @staticmethod
+    def _migrate_categorias_islr_slugs_if_needed(conn: Any) -> None:
+        """
+        Amplía el CHECK constraint de categorias.slug en bases SQLite existentes para soportar
+        los rubros oficiales de ISLR (salud_hcm, educacion, vivienda, operativo_actividad)
+        preservando intactos los IDs existentes y sus llaves foráneas.
+        """
+        row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='categorias'"
+        ).fetchone()
+        if row is None or not row["sql"] or "salud_hcm" in str(row["sql"]):
+            return
+
+        conn.execute("PRAGMA foreign_keys = OFF;")
+        conn.execute("PRAGMA legacy_alter_table = ON;")
+        try:
+            conn.execute("ALTER TABLE categorias RENAME TO categorias_legacy_v1;")
+            conn.execute(
+                """
+                CREATE TABLE categorias (
+                    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                    slug            TEXT NOT NULL UNIQUE CHECK (
+                                        slug IN (
+                                            'alimentos', 'ropa', 'calzado',
+                                            'salud_hcm', 'educacion', 'vivienda', 'operativo_actividad',
+                                            'mixto', 'otros'
+                                        )
+                                    ),
+                    nombre          TEXT NOT NULL,
+                    es_deducible_pf INTEGER NOT NULL DEFAULT 1 CHECK (es_deducible_pf IN (0, 1)),
+                    descripcion     TEXT,
+                    created_at      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+                );
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO categorias (id, slug, nombre, es_deducible_pf, descripcion, created_at)
+                SELECT id, slug, nombre, es_deducible_pf, descripcion, created_at
+                FROM categorias_legacy_v1;
+                """
+            )
+            conn.execute("DROP TABLE categorias_legacy_v1;")
+        finally:
+            conn.execute("PRAGMA legacy_alter_table = OFF;")
+            conn.execute("PRAGMA foreign_keys = ON;")
+        conn.commit()
 
     @staticmethod
     def _migrate_legacy_facturas_schema_if_needed(
@@ -671,6 +720,96 @@ class FactuVERepository:
                 "carpeta_comprobantes": None,
             }
         return None
+
+    # ------------------------------------------------------------------
+    # Perfiles Anuales de ISLR (Ingresos, Retenciones ARC, UT y Cargas por Cajita)
+    # ------------------------------------------------------------------
+    def get_perfil_islr_anual(
+        self, owner_id: str, anio: int, *, default_incluir_iva: bool = True
+    ) -> dict[str, Any]:
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                """
+                SELECT owner_id, anio, ingresos_brutos_bs, retenciones_arc_bs,
+                       cargas_familiares, valor_ut_bs, incluir_iva_en_desgravamen
+                FROM perfiles_islr_anual
+                WHERE owner_id = ? AND anio = ?
+                LIMIT 1
+                """,
+                (owner_id, anio),
+            ).fetchone()
+            if row is None:
+                return {
+                    "owner_id": owner_id,
+                    "anio": anio,
+                    "ingresos_brutos_bs": Decimal("0.00"),
+                    "retenciones_arc_bs": Decimal("0.00"),
+                    "cargas_familiares": 0,
+                    "valor_ut_bs": Decimal("9.00"),
+                    "incluir_iva_en_desgravamen": default_incluir_iva,
+                }
+            return {
+                "owner_id": str(row["owner_id"]),
+                "anio": int(row["anio"]),
+                "ingresos_brutos_bs": quantize_money(
+                    Decimal(str(row["ingresos_brutos_bs"]))
+                ),
+                "retenciones_arc_bs": quantize_money(
+                    Decimal(str(row["retenciones_arc_bs"]))
+                ),
+                "cargas_familiares": int(row["cargas_familiares"]),
+                "valor_ut_bs": Decimal(str(row["valor_ut_bs"])).quantize(
+                    Decimal("0.0001")
+                ),
+                "incluir_iva_en_desgravamen": bool(
+                    int(row["incluir_iva_en_desgravamen"])
+                ),
+            }
+        finally:
+            self._close_if_ephemeral(conn)
+
+    def upsert_perfil_islr_anual(
+        self,
+        *,
+        owner_id: str,
+        anio: int,
+        ingresos_brutos_bs: Decimal,
+        retenciones_arc_bs: Decimal,
+        cargas_familiares: int,
+        valor_ut_bs: Decimal,
+        incluir_iva_en_desgravamen: bool,
+    ) -> dict[str, Any]:
+        conn = self._connect()
+        try:
+            conn.execute(
+                """
+                INSERT INTO perfiles_islr_anual (
+                    owner_id, anio, ingresos_brutos_bs, retenciones_arc_bs,
+                    cargas_familiares, valor_ut_bs, incluir_iva_en_desgravamen, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+                ON CONFLICT(owner_id, anio) DO UPDATE SET
+                    ingresos_brutos_bs = excluded.ingresos_brutos_bs,
+                    retenciones_arc_bs = excluded.retenciones_arc_bs,
+                    cargas_familiares = excluded.cargas_familiares,
+                    valor_ut_bs = excluded.valor_ut_bs,
+                    incluir_iva_en_desgravamen = excluded.incluir_iva_en_desgravamen,
+                    updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                """,
+                (
+                    owner_id,
+                    anio,
+                    str(quantize_money(ingresos_brutos_bs)),
+                    str(quantize_money(retenciones_arc_bs)),
+                    int(cargas_familiares),
+                    str(valor_ut_bs.quantize(Decimal("0.0001"))),
+                    1 if incluir_iva_en_desgravamen else 0,
+                ),
+            )
+            conn.commit()
+        finally:
+            self._close_if_ephemeral(conn)
+        return self.get_perfil_islr_anual(owner_id, anio)
 
     @staticmethod
     def _row_to_proyecto(row: Any, st: Optional[dict[str, Any]] = None) -> dict[str, Any]:

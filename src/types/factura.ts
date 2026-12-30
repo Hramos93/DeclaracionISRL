@@ -4,7 +4,16 @@ export type TipoDocumentoFiscal =
   | 'forma_libre'
   | 'nota_credito';
 
-export type RubroGasto = 'alimentos' | 'ropa' | 'calzado' | 'mixto' | 'otros';
+export type RubroGasto =
+  | 'alimentos'
+  | 'ropa'
+  | 'calzado'
+  | 'salud_hcm'
+  | 'educacion'
+  | 'vivienda'
+  | 'operativo_actividad'
+  | 'mixto'
+  | 'otros';
 
 export type TipoAlicuotaItem = 'E' | 'G16' | 'R8';
 
@@ -204,7 +213,64 @@ export interface ResumenAnualResponse {
   por_categoria: RubroDashboardItem[];
 }
 
+export interface PerfilIslrAnualInput {
+  ingresos_brutos_bs: string;
+  retenciones_arc_bs: string;
+  cargas_familiares: number;
+  valor_ut_bs: string;
+  incluir_iva_en_desgravamen: boolean;
+}
+
+export interface SemaforoDesgravamenIslr {
+  aplica_a_contribuyente: boolean;
+  valor_ut_bs: string;
+  desgravamen_unico_ut: string;
+  desgravamen_unico_bs: string;
+  salud_hcm_bs: string;
+  educacion_bs: string;
+  vivienda_bs: string;
+  desgravamen_detallado_total_bs: string;
+  desgravamen_detallado_ut: string;
+  opcion_recomendada: 'unico_774_ut' | 'detallado_facturas' | 'no_aplica_juridico';
+  desgravamen_aplicado_bs: string;
+  diferencia_bs: string;
+  mensaje: string;
+}
+
+export interface SimulacionIslrAnualResponse {
+  anio: number;
+  tipo_contribuyente: 'persona_natural' | 'persona_juridica';
+  tarifa_aplicada: string;
+  nombre_contribuyente: string;
+  rif_contribuyente: string;
+  cantidad_facturas_confirmadas_anio: number;
+  ingresos_brutos_bs: string;
+  retenciones_arc_bs: string;
+  cargas_familiares: number;
+  valor_ut_bs: string;
+  incluir_iva_en_desgravamen: boolean;
+  costos_gastos_operativos_bs: string;
+  iva_soportado_informativo_bs: string;
+  igtf_no_deducible_excluido_bs: string;
+  semaforo_desgravamen: SemaforoDesgravamenIslr;
+  enriquecimiento_neto_bs: string;
+  renta_neta_gravable_bs: string;
+  renta_neta_gravable_ut: string;
+  tramo_porcentaje: string;
+  sustraendo_ut: string;
+  impuesto_tarifa_ut: string;
+  rebaja_personal_y_cargas_ut: string;
+  impuesto_determinado_ut: string;
+  impuesto_determinado_bs: string;
+  islr_neto_a_pagar_bs: string;
+  credito_fiscal_a_favor_bs: string;
+}
+
 export const RUBRO_LABELS: Record<RubroGasto, string> = {
+  salud_hcm: '🏥 Salud / HCM / Odontología (ISLR)',
+  educacion: '🎓 Educación / Colegios (ISLR)',
+  vivienda: '🏠 Vivienda Principal (ISLR)',
+  operativo_actividad: '💼 Costo / Gasto Operativo (ISLR)',
   alimentos: 'Alimentos',
   ropa: 'Ropa',
   calzado: 'Calzado',

@@ -39,6 +39,7 @@ import type {
 import { CapturaView } from './views/CapturaView';
 import { DashboardMensualView } from './views/DashboardMensualView';
 import { HomeProyectosView } from './views/HomeProyectosView';
+import { IslrAnualView } from './views/IslrAnualView';
 import { RevisionAsistidaView } from './views/RevisionAsistidaView';
 
 export function App() {
@@ -692,6 +693,10 @@ export function App() {
           onEditFactura={handleEditExisting}
           onDeleteFactura={handleDeleteExisting}
         />
+      )}
+
+      {activeTab === 'islr' && (
+        <IslrAnualView anio={anio} onChangeAnio={setAnio} />
       )}
     </MobileShell>
   );

@@ -77,6 +77,42 @@ CLOTHING_KEYWORDS = (
     "JEAN",
 )
 FOOTWEAR_KEYWORDS = ("CALZADO", "ZAPATERIA", "ZAPATO", "SANDALIA", "BOTA", "TENIS")
+HEALTH_ISLR_KEYWORDS = (
+    "CLINICA",
+    "HOSPITAL",
+    "LABORATORIO",
+    "ODONTOLOG",
+    "CENTRO MEDICO",
+    "SEGUROS",
+    "POLIZA HCM",
+    "CONSULTA MEDICA",
+    "ECOGRAFIA",
+    "RADIOLOGIA",
+    "OPTICA",
+)
+EDUCATION_ISLR_KEYWORDS = (
+    "COLEGIO",
+    "UNIVERSIDAD",
+    "INSTITUTO DOCENTE",
+    "UNIDAD EDUCATIVA",
+    "PREESCOLAR",
+    "MATRICULA ESCOLAR",
+    "MENSUALIDAD ESCOLAR",
+    "ACADEMIA",
+)
+HOUSING_ISLR_KEYWORDS = (
+    "CANON DE ARRENDAMIENTO",
+    "ALQUILER VIVIENDA",
+    "INTERESES HIPOTECARIOS",
+    "CREDITO VIVIENDA",
+)
+OPERATING_ISLR_KEYWORDS = (
+    "HONORARIOS PROFESIONALES",
+    "SERVICIOS CONTABLES",
+    "ASESORIA LEGAL",
+    "CONSULTORIA",
+    "SUMINISTROS DE OFICINA",
+)
 NON_FISCAL_PATTERNS = re.compile(
     r"\b(?:DOCUMENTO\s+NO\s+FISCAL|NO\s+FISCAL|NOTA\s+DE\s+ENTREGA|PRE[\s-]?CUENTA|PRESUPUESTO)\b",
     re.IGNORECASE,
@@ -536,6 +572,14 @@ def _extract_items_and_rubro(
                 item_rubro = RubroGasto.ROPA
             elif any(k in up_desc for k in FOOTWEAR_KEYWORDS):
                 item_rubro = RubroGasto.CALZADO
+            elif any(k in up_desc for k in HEALTH_ISLR_KEYWORDS):
+                item_rubro = RubroGasto.SALUD_HCM
+            elif any(k in up_desc for k in EDUCATION_ISLR_KEYWORDS):
+                item_rubro = RubroGasto.EDUCACION
+            elif any(k in up_desc for k in HOUSING_ISLR_KEYWORDS):
+                item_rubro = RubroGasto.VIVIENDA
+            elif any(k in up_desc for k in OPERATING_ISLR_KEYWORDS):
+                item_rubro = RubroGasto.OPERATIVO_ACTIVIDAD
             else:
                 item_rubro = RubroGasto.OTROS
 
@@ -558,11 +602,23 @@ def _extract_items_and_rubro(
     items = items_s if len(items_s) > len(items_p) else items_p
 
     corpus = (razon_social + " " + " ".join(i.descripcion for i in items)).upper()
+    has_health = any(k in corpus for k in HEALTH_ISLR_KEYWORDS)
+    has_edu = any(k in corpus for k in EDUCATION_ISLR_KEYWORDS)
+    has_housing = any(k in corpus for k in HOUSING_ISLR_KEYWORDS)
+    has_oper = any(k in corpus for k in OPERATING_ISLR_KEYWORDS)
     has_food = any(k in corpus for k in FOOD_KEYWORDS)
     has_cloth = any(k in corpus for k in CLOTHING_KEYWORDS)
     has_shoe = any(k in corpus for k in FOOTWEAR_KEYWORDS)
 
-    if sum((has_food, has_cloth, has_shoe)) > 1:
+    if has_edu and not has_food:
+        rubro = RubroGasto.EDUCACION
+    elif has_housing and not has_food:
+        rubro = RubroGasto.VIVIENDA
+    elif has_health and not has_food:
+        rubro = RubroGasto.SALUD_HCM
+    elif has_oper and not has_food:
+        rubro = RubroGasto.OPERATIVO_ACTIVIDAD
+    elif sum((has_food, has_cloth, has_shoe)) > 1:
         rubro = RubroGasto.MIXTO
     elif has_food:
         rubro = RubroGasto.ALIMENTOS

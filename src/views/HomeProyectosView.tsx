@@ -505,6 +505,62 @@ export function HomeProyectosView({
         </div>
       )}
 
+      {/* Guía amigable de utilidad fiscal ISLR + IVA en el Home */}
+      <section
+        aria-label="Guía rápida para tu declaración de ISLR e IVA"
+        className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-xs"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+          <div>
+            <h3 className="text-sm font-extrabold text-slate-900">
+              🧭 ¿Cómo te ayuda cada Cajita a preparar tu Declaración de ISLR e IVA?
+            </h3>
+            <p className="text-xs text-slate-500">
+              Todo lo que guardas aquí queda validado, legible y separado para cuando toque
+              declarar ante el SENIAT.
+            </p>
+          </div>
+          <span className="rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-800 border border-emerald-200">
+            Persona Natural (V/E) y Empresas (J/G)
+          </span>
+        </div>
+
+        <div className="mt-3.5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4 text-xs">
+          <div className="rounded-xl bg-slate-50 p-3">
+            <p className="font-bold text-slate-900">🛡️ 1. Solo facturas válidas</p>
+            <p className="mt-1 text-slate-600">
+              Verifica que tu <strong>Nombre y Cédula/RIF</strong> estén impresos y rechaza tickets
+              de &ldquo;Consumidor Final&rdquo; o terceros que el SENIAT objetaría.
+            </p>
+          </div>
+
+          <div className="rounded-xl bg-slate-50 p-3">
+            <p className="font-bold text-slate-900">✨ 2. Tinta que no se borra</p>
+            <p className="mt-1 text-slate-600">
+              Oscurece la tinta térmica tipo escáner sin subir el peso de la foto y la guarda en la{' '}
+              <strong>carpeta exclusiva</strong> de su cajita.
+            </p>
+          </div>
+
+          <div className="rounded-xl bg-slate-50 p-3">
+            <p className="font-bold text-slate-900">⚖️ 3. 774 UT vs. Tus Facturas</p>
+            <p className="mt-1 text-slate-600">
+              Clasifica <strong>Salud/HCM, Educación, Vivienda y Gastos Operativos</strong>, aísla
+              el IGTF 3% (no deducible) y compara contra el Desgravamen Único de 774 UT.
+            </p>
+          </div>
+
+          <div className="rounded-xl bg-slate-50 p-3">
+            <p className="font-bold text-slate-900">🧮 4. Simulador ISLR Anual</p>
+            <p className="mt-1 text-slate-600">
+              Cruza tus ingresos y retenciones <strong>ARC</strong> con tus facturas para estimar
+              tu ISLR por <strong>Tarifa N° 1</strong> (Natural) o <strong>Tarifa N° 2</strong>{' '}
+              (Jurídico).
+            </p>
+          </div>
+        </div>
+      </section>
+
       {/* Modal para crear nueva cajita */}
       <dialog
         ref={createDialogRef}

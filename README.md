@@ -1,43 +1,64 @@
-# FactuVE — Seguimiento de Facturas e IVA Deducible (Venezuela)
+# FactuVE — Respaldo Fiscal, IVA Deducible y Preparación de ISLR (Venezuela)
 
-PWA mobile-first orientada a iPhone/Android para fotografiar tickets térmicos o subir facturas digitales venezolanas, validar el cuadre aritmético tributario (`±0.05 Bs.`), registrar el equivalente histórico en **USD a tasa oficial BCV** y exportar mensualmente el **Libro de Compras (CSV / Excel `.xlsx`) + ZIP de comprobantes**.
+Aplicación web progresiva (**PWA mobile-first** para iPhone, Android y Escritorio) diseñada para fotografiar tickets térmicos o subir facturas digitales en Venezuela, oscurecer y preservar la tinta térmica con **escaneo ligero tipo CamScanner**, validar la aritmética SENIAT (`±0.05 Bs.`), verificar estrictamente la **titularidad fiscal del comprador (`Nombre + Cédula/RIF`)**, anclar la **tasa oficial del BCV** de cada fecha y preparar tanto el **Libro de Compras (IVA)** como la **Declaración Anual de Impuesto Sobre la Renta (ISLR)**.
 
 ---
 
-## Arranque Rápido Local (SQLite Zero-Setup — Sin instalar PostgreSQL)
+## ¿Cómo ayuda FactuVE a quien declara ISLR e IVA en Venezuela?
 
-FactuVE funciona de inmediato usando **SQLite local** (`backend/data/factuve.db` en modo `WAL`), sin requerir servidores de base de datos locales.
+### 1. Evita rechazos del SENIAT por errores de titularidad (`SNAT/2011/00071`)
+Para deducir un costo/gasto operativo (Art. 27 Ley de ISLR) o un desgravamen personal (Art. 60), la factura **debe figurar a Nombre y Cédula/RIF del declarante**. FactuVE calcula la equivalencia entre Cédula y RIF (Módulo 11) y **rechaza en el acto** comprobantes emitidos a *"Consumidor Final"*, cajas de *"Autopago"* genéricas o terceros.
 
-### 1. Iniciar Backend API (FastAPI + Pydantic v2)
+### 2. Salva tus comprobantes antes de que se borre la tinta térmica
+El papel térmico de clínicas, farmacias, colegios y comercios se desvanece en pocos meses, mientras que el Código Orgánico Tributario (COT) exige conservar los respaldos durante años. FactuVE aplica un **filtro documental tipo CamScanner** que elimina sombras, oscurece las letras sobre fondo blanco limpio, purga metadatos GPS y **reduce el peso en KB** de la imagen.
+
+### 3. Separa automáticamente lo que NO es deducible de ISLR (`IGTF 3%` y Notas No Fiscales)
+Por mandato de la Ley de IGTF, el **3% de IGTF pagado en divisas no es gasto deducible de ISLR**. FactuVE desglosa en cada factura:
+- **Gasto / Costo Base** (`Monto Exento + Base Imponible`),
+- **IVA Soportado** (`16%` y `8%`, crédito fiscal para contribuyentes ordinarios o parte del desembolso para personas naturales no contribuyentes de IVA),
+- **IGTF 3%** (aislado como informativo no deducible),
+- **Notas de Crédito** (restando devoluciones automáticamente) y bloqueo de *Notas de Entrega / Documentos No Fiscales*.
+
+### 4. Organiza múltiples declaraciones por "Cajitas" con carpetas físicas aisladas
+Puedes crear una **Cajita de Proyecto** para tu declaración personal (`V-...`), otra para tu empresa o consultorio (`J-...`) y otra para un familiar:
+- Cada cajita tiene su **Contribuyente**, su **Responsable**, su color y PIN opcional.
+- Los comprobantes se guardan en subcarpetas físicas separadas (`backend/data/storage_privado/comprobantes/<proyecto>/`) para que **jamás se mezclen soportes entre proyectos**.
+
+### 5. Módulo Integral de Preparación y Simulación de ISLR (Pasos Implementados)
+1. **Guía Fiscal en Home y Documentación Viva** (`/docs/fiscal-ve/`): Orientación clara dentro de la aplicación sobre qué facturas pedir y cómo aprovecharlas.
+2. **Rubros Oficiales de ISLR (Art. 27 y Art. 60 Ley de ISLR) + Consumo:**
+   - *Desgravámenes Persona Natural (Art. 60):* **Salud, HCM y Odontología**, **Educación (Institutos Docentes)** y **Vivienda Principal (Alquiler / Intereses)**.
+   - *Actividad Económica / Empresas (Art. 27):* **Costos y Gastos Operativos**.
+   - *Consumo e Incentivos IVA:* **Alimentos**, **Ropa**, **Calzado**, **Mixto** y **Otros**.
+3. **Semáforo Inteligente "Desgravamen Único (774 UT) vs. Desgravamen Detallado":** Compara en tiempo real tus facturas confirmadas de Salud, Educación y Vivienda frente a las **774 Unidades Tributarias** para indicarte qué opción te ahorra más impuesto.
+4. **Módulo de Ingresos, Retenciones (`ARC`) y Simulador de Tarifas SENIAT:**
+   - **Personas Naturales (`V` / `E`):** Cruza sueldos/honorarios, gastos de actividad independiente, mejor desgravamen (`774 UT` o Detallado), **Tarifa N° 1** (8 tramos progresivos del 6% al 34% con sustraendos oficiales en UT), rebaja personal (`10 UT` + `10 UT` por carga familiar) y retenciones `ARC`.
+   - **Personas Jurídicas (`J` / `G`):** Cruza ingresos brutos anuales menos costos/gastos facturados (sin IVA crédito fiscal ni IGTF), **Tarifa N° 2** corporativa (`15%`, `22%` y `34%` en UT) y retenciones de ISLR soportadas.
+
+---
+
+## Arranque Rápido en Windows (1 clic)
+
+Haz doble clic en **`iniciar_factuve.bat`** en la raíz del proyecto, o ejecuta manualmente:
+
+### 1. Backend API (FastAPI + Pydantic v2 + Tesseract OCR Local + SQLite WAL)
 ```powershell
 cd backend
 python -m uvicorn app.main:app --reload --port 8000
 ```
-*(Opcional: configura `FACTUVE_OCR_PROVIDER=gemini` y `GEMINI_API_KEY=...` para activar visión multimodal real con Gemini Flash; sin API key opera con `heuristic_demo` para pruebas offline).*
 
-### 2. Iniciar Frontend PWA (React + TypeScript + Tailwind)
-En otra terminal en la raíz del proyecto:
+### 2. Frontend PWA (React 18 + TypeScript + Tailwind CSS v4 + Vite)
 ```powershell
 npm.cmd run dev
 ```
-Abre `http://localhost:5173` (o desde tu iPhone en la misma red local para usar la cámara nativa con `capture="environment"`).
+Abre `http://localhost:5173` en tu navegador o desde tu iPhone conectado a la misma red Wi-Fi.
 
 ---
 
-## Paso a la Nube cuando estés listo
-- **Frontend:** Despliegue directo en **Vercel** (`vercel.json` ya incluye cabeceras CSP, HSTS y `X-Content-Type-Options: nosniff`).
-- **Base de Datos en la Nube:**
-  - **Opción A (SQLite Serverless):** Turso / LibSQL usando el mismo esquema `backend/db/001_init_sqlite.sql`.
-  - **Opción B (PostgreSQL Cloud con RLS):** Supabase o Neon ejecutando `backend/db/002_cloud_supabase_postgres.sql` y definiendo `DATABASE_URL` + `SUPABASE_STORAGE_BUCKET`.
+## Despliegue Cloud y Certificación de los 4 Escudos QA
 
----
-
-## Gobernanza y Certificación de los 4 Escudos QA
+- Guía paso a paso para la nube (Vercel + Render/Docker + Turso/Supabase): ver `docs/despliegue_cloud.md`.
+- Ejecución completa de los **4 Escudos de Calidad** (`audit-security` + `eslint --max-warnings 0` + `node:test & pytest` + `vite build`):
 ```powershell
 node harness/harness.js run-qa
 ```
-Ejecuta de forma integrada:
-1. Auditoría recursiva de ciberseguridad (`src/`, `public/`, `backend/app/`).
-2. Análisis estático estricto (`npm run lint` con `--max-warnings 0`).
-3. Pruebas automatizadas del Harness (`node:test`) + QA Tributario (`pytest` en `backend/tests/`).
-4. Verificación de compilación de producción (`npm run build`).

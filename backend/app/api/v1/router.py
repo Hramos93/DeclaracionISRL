@@ -27,12 +27,14 @@ from app.schemas.factura import (
     ExtraccionPreviewResponse,
     FacturaCrearRequest,
     FacturaGuardada,
+    PerfilIslrAnualRequest,
     ProyectoActivarRequest,
     ProyectoCrearRequest,
     ProyectoResponse,
     QrParseRequest,
     ResumenAnualResponse,
     RubroGasto,
+    SimulacionIslrAnualResponse,
     TasaBcvRecord,
     TasaBcvRefreshRequest,
     TasaBcvStatusResponse,
@@ -47,6 +49,7 @@ from app.services.export_service import (
 )
 from app.services.factura_service import FacturaApplicationService
 from app.services.identity_matcher import verify_user_pin
+from app.services.islr_service import build_annual_islr_simulation
 
 router = APIRouter()
 
@@ -631,6 +634,42 @@ def get_resumen_anual_endpoint(
     if anio < 2000 or anio > 2100:
         raise HTTPException(status_code=400, detail="Año fuera de rango.")
     return service.build_annual_summary(owner_id=owner_id, anio=anio)
+
+
+@router.get("/islr/{anio}", response_model=SimulacionIslrAnualResponse)
+def get_simulacion_islr_endpoint(
+    anio: int,
+    service: FacturaApplicationService = Depends(get_service),
+    owner_id: str = Depends(get_owner_id),
+) -> SimulacionIslrAnualResponse:
+    if anio < 2000 or anio > 2100:
+        raise HTTPException(status_code=400, detail="Año fiscal fuera de rango.")
+    return build_annual_islr_simulation(
+        repo=service.repo, owner_id=owner_id, anio=anio
+    )
+
+
+@router.put("/islr/{anio}", response_model=SimulacionIslrAnualResponse)
+def update_perfil_islr_endpoint(
+    anio: int,
+    body: PerfilIslrAnualRequest,
+    service: FacturaApplicationService = Depends(get_service),
+    owner_id: str = Depends(get_owner_id),
+) -> SimulacionIslrAnualResponse:
+    if anio < 2000 or anio > 2100:
+        raise HTTPException(status_code=400, detail="Año fiscal fuera de rango.")
+    service.repo.upsert_perfil_islr_anual(
+        owner_id=owner_id,
+        anio=anio,
+        ingresos_brutos_bs=body.ingresos_brutos_bs,
+        retenciones_arc_bs=body.retenciones_arc_bs,
+        cargas_familiares=body.cargas_familiares,
+        valor_ut_bs=body.valor_ut_bs,
+        incluir_iva_en_desgravamen=body.incluir_iva_en_desgravamen,
+    )
+    return build_annual_islr_simulation(
+        repo=service.repo, owner_id=owner_id, anio=anio
+    )
 
 
 @router.get("/dashboard/{anio}/{mes}", response_model=DashboardMensualResponse)

@@ -64,6 +64,10 @@ class RubroGasto(str, Enum):
     ALIMENTOS = "alimentos"
     ROPA = "ropa"
     CALZADO = "calzado"
+    SALUD_HCM = "salud_hcm"
+    EDUCACION = "educacion"
+    VIVIENDA = "vivienda"
+    OPERATIVO_ACTIVIDAD = "operativo_actividad"
     MIXTO = "mixto"
     OTROS = "otros"
 
@@ -438,3 +442,63 @@ class ProyectoResponse(BaseModel):
     total_gastado_bs: Decimal = Decimal("0.00")
     iva_deducible_bs: Decimal = Decimal("0.00")
     created_at: str
+
+
+class PerfilIslrAnualRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ingresos_brutos_bs: MoneyBs = Decimal("0.00")
+    retenciones_arc_bs: MoneyBs = Decimal("0.00")
+    cargas_familiares: int = Field(default=0, ge=0, le=20)
+    valor_ut_bs: Decimal = Field(
+        default=Decimal("9.00"), gt=Decimal("0"), max_digits=12, decimal_places=4
+    )
+    incluir_iva_en_desgravamen: bool = True
+
+
+class SemaforoDesgravamenIslr(BaseModel):
+    aplica_a_contribuyente: bool
+    valor_ut_bs: Decimal
+    desgravamen_unico_ut: Decimal = Decimal("774.00")
+    desgravamen_unico_bs: Decimal
+    salud_hcm_bs: Decimal
+    educacion_bs: Decimal
+    vivienda_bs: Decimal
+    desgravamen_detallado_total_bs: Decimal
+    desgravamen_detallado_ut: Decimal
+    opcion_recomendada: str  # 'unico_774_ut' | 'detallado_facturas' | 'no_aplica_juridico'
+    desgravamen_aplicado_bs: Decimal
+    diferencia_bs: Decimal
+    mensaje: str
+
+
+class SimulacionIslrAnualResponse(BaseModel):
+    anio: int
+    tipo_contribuyente: str  # 'persona_natural' | 'persona_juridica'
+    tarifa_aplicada: str  # 'Tarifa N° 1 (Art. 50)' | 'Tarifa N° 2 (Art. 52)'
+    nombre_contribuyente: str
+    rif_contribuyente: str
+    cantidad_facturas_confirmadas_anio: int
+    ingresos_brutos_bs: Decimal
+    retenciones_arc_bs: Decimal
+    cargas_familiares: int
+    valor_ut_bs: Decimal
+    incluir_iva_en_desgravamen: bool
+
+    costos_gastos_operativos_bs: Decimal
+    iva_soportado_informativo_bs: Decimal
+    igtf_no_deducible_excluido_bs: Decimal
+
+    semaforo_desgravamen: SemaforoDesgravamenIslr
+
+    enriquecimiento_neto_bs: Decimal
+    renta_neta_gravable_bs: Decimal
+    renta_neta_gravable_ut: Decimal
+    tramo_porcentaje: Decimal
+    sustraendo_ut: Decimal
+    impuesto_tarifa_ut: Decimal
+    rebaja_personal_y_cargas_ut: Decimal
+    impuesto_determinado_ut: Decimal
+    impuesto_determinado_bs: Decimal
+    islr_neto_a_pagar_bs: Decimal
+    credito_fiscal_a_favor_bs: Decimal

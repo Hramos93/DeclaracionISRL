@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import type { ProyectoFiscal } from '../../types/factura';
 
-export type ActiveTab = 'home' | 'captura' | 'revision' | 'dashboard';
+export type ActiveTab = 'home' | 'captura' | 'revision' | 'dashboard' | 'islr';
 
 interface MobileShellProps {
   activeTab: ActiveTab;
@@ -128,7 +128,7 @@ export function MobileShell({
           aria-label="Proceso del proyecto activo"
           className="safe-bottom-nav fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 backdrop-blur"
         >
-          <div className="mx-auto grid max-w-lg grid-cols-3 gap-2 pt-2">
+          <div className="mx-auto grid max-w-xl grid-cols-4 gap-1.5 pt-2">
             <button
               type="button"
               onClick={() => onSelectTab('captura')}
@@ -180,7 +180,23 @@ export function MobileShell({
               <span aria-hidden="true" className="text-base leading-none mb-1">
                 📊
               </span>
-              <span>3. Mes / IVA</span>
+              <span>3. Libro IVA</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onSelectTab('islr')}
+              aria-current={activeTab === 'islr' ? 'page' : undefined}
+              className={`flex flex-col items-center justify-center rounded-xl px-2 py-2 text-xs font-semibold transition-colors ${
+                activeTab === 'islr'
+                  ? 'bg-slate-900 text-white'
+                  : 'text-slate-600 hover:bg-slate-100'
+              }`}
+            >
+              <span aria-hidden="true" className="text-base leading-none mb-1">
+                🧮
+              </span>
+              <span>4. ISLR</span>
             </button>
           </div>
         </nav>

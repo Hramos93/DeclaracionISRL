@@ -32,11 +32,29 @@ CREATE TABLE IF NOT EXISTS usuarios (
 
 CREATE TABLE IF NOT EXISTS categorias (
     id              SMALLSERIAL PRIMARY KEY,
-    slug            VARCHAR(32) NOT NULL UNIQUE CHECK (slug IN ('alimentos', 'ropa', 'calzado', 'mixto', 'otros')),
+    slug            VARCHAR(32) NOT NULL UNIQUE CHECK (
+                        slug IN (
+                            'alimentos', 'ropa', 'calzado',
+                            'salud_hcm', 'educacion', 'vivienda', 'operativo_actividad',
+                            'mixto', 'otros'
+                        )
+                    ),
     nombre          VARCHAR(80) NOT NULL,
     es_deducible_pf BOOLEAN NOT NULL DEFAULT TRUE,
     descripcion     TEXT,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS perfiles_islr_anual (
+    owner_id                    VARCHAR(64) NOT NULL,
+    anio                        SMALLINT NOT NULL CHECK (anio >= 2000 AND anio <= 2100),
+    ingresos_brutos_bs          NUMERIC(18, 2) NOT NULL DEFAULT 0.00 CHECK (ingresos_brutos_bs >= 0),
+    retenciones_arc_bs          NUMERIC(18, 2) NOT NULL DEFAULT 0.00 CHECK (retenciones_arc_bs >= 0),
+    cargas_familiares           SMALLINT NOT NULL DEFAULT 0 CHECK (cargas_familiares >= 0 AND cargas_familiares <= 20),
+    valor_ut_bs                 NUMERIC(12, 4) NOT NULL DEFAULT 9.00 CHECK (valor_ut_bs > 0),
+    incluir_iva_en_desgravamen  BOOLEAN NOT NULL DEFAULT TRUE,
+    updated_at                  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (owner_id, anio)
 );
 
 CREATE TABLE IF NOT EXISTS tasas_bcv (
