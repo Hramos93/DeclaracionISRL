@@ -2,7 +2,8 @@ import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'rea
 import {
   computePersonalRifClient,
   type ColorCajita,
-  type ProyectoFiscal
+  type ProyectoFiscal,
+  type RegimenIvaEmpresa
 } from '../types/factura';
 
 interface HomeProyectosViewProps {
@@ -16,6 +17,7 @@ interface HomeProyectosViewProps {
     tipo_documento: string;
     cedula_contribuyente: string;
     nombre_responsable: string;
+    regimen_iva: RegimenIvaEmpresa;
     color_cajita: ColorCajita;
     pin?: string;
   }) => Promise<void>;
@@ -109,6 +111,7 @@ export function HomeProyectosView({
   const [tipoDocumento, setTipoDocumento] = useState('V');
   const [cedulaContribuyente, setCedulaContribuyente] = useState('');
   const [nombreResponsable, setNombreResponsable] = useState('');
+  const [regimenIva, setRegimenIva] = useState<RegimenIvaEmpresa>('ordinario_mensual');
   const [colorCajita, setColorCajita] = useState<ColorCajita>('emerald');
   const [pin, setPin] = useState('');
 
@@ -143,6 +146,7 @@ export function HomeProyectosView({
     setTipoDocumento('V');
     setCedulaContribuyente('');
     setNombreResponsable('');
+    setRegimenIva('ordinario_mensual');
     setColorCajita('emerald');
     setPin('');
   };
@@ -163,6 +167,8 @@ export function HomeProyectosView({
       tipo_documento: tipoDocumento,
       cedula_contribuyente: cedulaContribuyente.trim(),
       nombre_responsable: nombreResponsable.trim(),
+      regimen_iva:
+        tipoDocumento === 'J' || tipoDocumento === 'G' ? regimenIva : 'ordinario_mensual',
       color_cajita: colorCajita,
       pin: pin.trim() || undefined
     });
@@ -270,6 +276,40 @@ export function HomeProyectosView({
           RIF Fiscal calculado: <strong className="font-mono">{rifPreview.rifFiscal}</strong> (con
           carpeta exclusiva de comprobantes).
         </div>
+      )}
+
+      {(tipoDocumento === 'J' || tipoDocumento === 'G') && (
+        <fieldset className="space-y-1.5 rounded-xl border border-slate-200 bg-slate-50 p-3">
+          <legend className="px-1 text-xs font-bold text-slate-800">
+            Periodicidad de Declaración IVA / Anticipos (Empresas)
+          </legend>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <button
+              type="button"
+              aria-pressed={regimenIva === 'ordinario_mensual'}
+              onClick={() => setRegimenIva('ordinario_mensual')}
+              className={`rounded-xl border px-3 py-2 text-left text-xs font-semibold transition ${
+                regimenIva === 'ordinario_mensual'
+                  ? 'border-slate-900 bg-slate-900 text-white'
+                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              📅 Contribuyente Ordinario (Mensual)
+            </button>
+            <button
+              type="button"
+              aria-pressed={regimenIva === 'especial_quincenal'}
+              onClick={() => setRegimenIva('especial_quincenal')}
+              className={`rounded-xl border px-3 py-2 text-left text-xs font-semibold transition ${
+                regimenIva === 'especial_quincenal'
+                  ? 'border-slate-900 bg-slate-900 text-white'
+                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              ⚡ Sujeto Pasivo Especial (Quincenal Q1/Q2)
+            </button>
+          </div>
+        </fieldset>
       )}
 
       <div className="grid gap-3 sm:grid-cols-2">
@@ -465,6 +505,11 @@ export function HomeProyectosView({
                       </p>
                       <p className="truncate font-mono text-[11px] text-slate-500">
                         {proj.rif_fiscal}
+                        {proj.regimen_iva === 'especial_quincenal' && (
+                          <span className="ml-1.5 rounded bg-amber-100 px-1.5 py-0.5 font-sans text-[10px] font-bold text-amber-950">
+                            Especial Q1/Q2
+                          </span>
+                        )}
                       </p>
                       <p className="truncate pt-0.5 text-[11px] text-slate-500">
                         Resp: <span className="font-medium text-slate-700">{proj.nombre_responsable}</span>
@@ -543,19 +588,20 @@ export function HomeProyectosView({
           </div>
 
           <div className="rounded-xl bg-slate-50 p-3">
-            <p className="font-bold text-slate-900">⚖️ 3. 774 UT vs. Tus Facturas</p>
+            <p className="font-bold text-slate-900">⚖️ 3. Planilla AR-I y 774 UT</p>
             <p className="mt-1 text-slate-600">
-              Clasifica <strong>Salud/HCM, Educación, Vivienda y Gastos Operativos</strong>, aísla
-              el IGTF 3% (no deducible) y compara contra el Desgravamen Único de 774 UT.
+              Para asalariados (<strong>V/E</strong>): compara <strong>774 UT vs. Facturas</strong>,
+              calcula tu <strong>% AR-I</strong> (Enero y variaciones trimestrales) y exporta el
+              Excel para RRHH.
             </p>
           </div>
 
           <div className="rounded-xl bg-slate-50 p-3">
-            <p className="font-bold text-slate-900">🧮 4. Simulador ISLR Anual</p>
+            <p className="font-bold text-slate-900">🏢 4. Cierre Mensual y Anual</p>
             <p className="mt-1 text-slate-600">
-              Cruza tus ingresos y retenciones <strong>ARC</strong> con tus facturas para estimar
-              tu ISLR por <strong>Tarifa N° 1</strong> (Natural) o <strong>Tarifa N° 2</strong>{' '}
-              (Jurídico).
+              Para empresas (<strong>J/G</strong>): corte <strong>Mensual o Quincenal</strong>,
+              pre-liquidación <strong>Forma 30 IVA + Anticipo ISLR 1%</strong> y cierre anual por{' '}
+              <strong>Tarifa N° 2</strong>.
             </p>
           </div>
         </div>

@@ -13,6 +13,8 @@ CREATE TABLE IF NOT EXISTS proyectos (
     rif_fiscal              VARCHAR(14) NOT NULL,
     nombre_responsable      VARCHAR(160) NOT NULL,
     carpeta_comprobantes    VARCHAR(80) NOT NULL UNIQUE,
+    regimen_iva             VARCHAR(24) NOT NULL DEFAULT 'ordinario_mensual'
+                            CHECK (regimen_iva IN ('ordinario_mensual', 'especial_quincenal')),
     color_cajita            VARCHAR(20) NOT NULL DEFAULT 'emerald',
     pin_pbkdf2_hash         VARCHAR(255),
     created_at              TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -54,6 +56,42 @@ CREATE TABLE IF NOT EXISTS perfiles_islr_anual (
     valor_ut_bs                 NUMERIC(12, 4) NOT NULL DEFAULT 9.00 CHECK (valor_ut_bs > 0),
     incluir_iva_en_desgravamen  BOOLEAN NOT NULL DEFAULT TRUE,
     updated_at                  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (owner_id, anio)
+);
+
+CREATE TABLE IF NOT EXISTS cierres_iva_periodo (
+    owner_id                        VARCHAR(64) NOT NULL,
+    anio                            SMALLINT NOT NULL CHECK (anio >= 2000 AND anio <= 2100),
+    mes                             SMALLINT NOT NULL CHECK (mes >= 1 AND mes <= 12),
+    quincena                        SMALLINT NOT NULL DEFAULT 0 CHECK (quincena IN (0, 1, 2)),
+    debito_fiscal_ventas_bs         NUMERIC(18, 2) NOT NULL DEFAULT 0.00 CHECK (debito_fiscal_ventas_bs >= 0),
+    excedente_periodo_ant_bs        NUMERIC(18, 2) NOT NULL DEFAULT 0.00 CHECK (excedente_periodo_ant_bs >= 0),
+    retenciones_iva_recibidas_bs    NUMERIC(18, 2) NOT NULL DEFAULT 0.00 CHECK (retenciones_iva_recibidas_bs >= 0),
+    ingresos_brutos_periodo_bs      NUMERIC(18, 2) NOT NULL DEFAULT 0.00 CHECK (ingresos_brutos_periodo_bs >= 0),
+    porcentaje_anticipo_islr        NUMERIC(6, 2) NOT NULL DEFAULT 1.00 CHECK (porcentaje_anticipo_islr >= 0 AND porcentaje_anticipo_islr <= 10),
+    retenciones_islr_terceros_bs    NUMERIC(18, 2) NOT NULL DEFAULT 0.00 CHECK (retenciones_islr_terceros_bs >= 0),
+    updated_at                      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (owner_id, anio, mes, quincena)
+);
+
+CREATE TABLE IF NOT EXISTS perfiles_ari_anual (
+    owner_id                                VARCHAR(64) NOT NULL,
+    anio                                    SMALLINT NOT NULL CHECK (anio >= 2000 AND anio <= 2100),
+    mes_variacion                           SMALLINT NOT NULL DEFAULT 1 CHECK (mes_variacion IN (1, 3, 6, 9, 12)),
+    empresa_agente_retencion                VARCHAR(160) NOT NULL DEFAULT '',
+    rif_agente_retencion                    VARCHAR(20) NOT NULL DEFAULT '',
+    remuneraciones_estimadas_bs             NUMERIC(18, 2) NOT NULL DEFAULT 0.00 CHECK (remuneraciones_estimadas_bs >= 0),
+    usar_desgravamen_detallado              BOOLEAN NOT NULL DEFAULT FALSE,
+    est_educacion_bs                        NUMERIC(18, 2) NOT NULL DEFAULT 0.00 CHECK (est_educacion_bs >= 0),
+    est_hcm_seguros_bs                      NUMERIC(18, 2) NOT NULL DEFAULT 0.00 CHECK (est_hcm_seguros_bs >= 0),
+    est_servicios_medicos_bs                NUMERIC(18, 2) NOT NULL DEFAULT 0.00 CHECK (est_servicios_medicos_bs >= 0),
+    est_vivienda_bs                         NUMERIC(18, 2) NOT NULL DEFAULT 0.00 CHECK (est_vivienda_bs >= 0),
+    cargas_familiares                       SMALLINT NOT NULL DEFAULT 0 CHECK (cargas_familiares >= 0 AND cargas_familiares <= 20),
+    impuestos_retenidos_exceso_ant_bs       NUMERIC(18, 2) NOT NULL DEFAULT 0.00 CHECK (impuestos_retenidos_exceso_ant_bs >= 0),
+    remuneraciones_percibidas_hasta_fecha_bs NUMERIC(18, 2) NOT NULL DEFAULT 0.00 CHECK (remuneraciones_percibidas_hasta_fecha_bs >= 0),
+    impuesto_retenido_hasta_fecha_bs        NUMERIC(18, 2) NOT NULL DEFAULT 0.00 CHECK (impuesto_retenido_hasta_fecha_bs >= 0),
+    valor_ut_bs                             NUMERIC(12, 4) NOT NULL DEFAULT 9.00 CHECK (valor_ut_bs > 0),
+    updated_at                              TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     PRIMARY KEY (owner_id, anio)
 );
 

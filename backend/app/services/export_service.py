@@ -7,7 +7,13 @@ import zipfile
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 
-from app.schemas.factura import FacturaGuardada, TipoDocumentoFiscal, quantize_money
+from app.schemas.factura import (
+    CalculoAriResponse,
+    CierreIvaPeriodoResponse,
+    FacturaGuardada,
+    TipoDocumentoFiscal,
+    quantize_money,
+)
 from app.services.storage.provider import ReceiptStorageProvider
 
 LIBRO_COMPRAS_HEADERS = [
@@ -184,4 +190,192 @@ def generate_monthly_backup_zip(
                 zf.writestr(f"comprobantes/{f.comprobante_storage_key}", raw_file)
             except FileNotFoundError:
                 continue
+    return out.getvalue()
+
+
+def generate_planilla_ari_xlsx(ari: CalculoAriResponse) -> bytes:
+    """
+    Genera la Planilla Oficial AR-I (Decreto 1.808 SENIAT) en Excel (.xlsx) lista para imprimir
+    o enviar a Recursos Humanos / Nómina, con protección anti-Formula Injection.
+    """
+    wb = Workbook()
+    ws = wb.active
+    ws.title = f"Planilla_ARI_{ari.anio}"
+
+    dark_fill = PatternFill(start_color="0F172A", end_color="0F172A", fill_type="solid")
+    accent_fill = PatternFill(start_color="059669", end_color="059669", fill_type="solid")
+    section_fill = PatternFill(start_color="E2E8F0", end_color="E2E8F0", fill_type="solid")
+    white_bold = Font(color="FFFFFF", bold=True, size=11)
+    bold_font = Font(bold=True)
+
+    ws.append(["FORMULARIO AR-I — DETERMINACIÓN DEL PORCENTAJE DE RETENCIÓN DE ISLR (DECRETO 1.808)", "", ""])
+    ws[1][0].fill = dark_fill
+    ws[1][0].font = white_bold
+    ws.append(["Ejercicio Fiscal:", ari.anio, sanitize_spreadsheet_cell(ari.etiqueta_presentacion)])
+    ws.append([])
+
+    ws.append(["1. IDENTIFICACIÓN DEL TRABAJADOR CONTRIBUYENTE Y AGENTE DE RETENCIÓN", "", ""])
+    ws[ws.max_row][0].fill = section_fill
+    ws[ws.max_row][0].font = bold_font
+    ws.append(["Apellidos y Nombres del Trabajador:", sanitize_spreadsheet_cell(ari.nombre_contribuyente), ""])
+    ws.append(["RIF / Cédula del Trabajador:", sanitize_spreadsheet_cell(ari.rif_contribuyente), ""])
+    ws.append([
+        "Empresa / Agente de Retención:",
+        sanitize_spreadsheet_cell(ari.empresa_agente_retencion or "POR COMPLETAR EN RRHH"),
+        "",
+    ])
+    ws.append([
+        "RIF Agente de Retención:",
+        sanitize_spreadsheet_cell(ari.rif_agente_retencion or "J-00000000-0"),
+        "",
+    ])
+    ws.append(["Valor Unidad Tributaria Vigente (Bs./UT):", ari.valor_ut_bs, "Bs."])
+    ws.append([])
+
+    ws.append(["2. ESTIMACIÓN DE REMUNERACIONES Y DESGRAVÁMENES DEL AÑO", "BOLÍVARES (Bs.)", "UNIDADES TRIB. (UT)"])
+    ws[ws.max_row][0].fill = section_fill
+    ws[ws.max_row][0].font = bold_font
+    ws[ws.max_row][1].fill = section_fill
+    ws[ws.max_row][1].font = bold_font
+    ws[ws.max_row][2].fill = section_fill
+    ws[ws.max_row][2].font = bold_font
+
+    ws.append(["A. Total Remuneraciones Estimadas a Percibir en el Año", ari.remuneraciones_estimadas_bs, ari.remuneraciones_estimadas_ut])
+    if ari.usar_desgravamen_detallado:
+        ws.append(["   - Institutos Docentes / Educación (Art. 60.1)", ari.est_educacion_bs, ""])
+        ws.append(["   - Primas de Seguros HCM (Art. 60.2)", ari.est_hcm_seguros_bs, ""])
+        ws.append(["   - Servicios Médicos, Odontológicos y Hospitalización (Art. 60.3)", ari.est_servicios_medicos_bs, ""])
+        ws.append(["   - Intereses o Alquiler de Vivienda Principal (Art. 60.4)", ari.est_vivienda_bs, ""])
+        ws.append(["B. Total Desgravámenes Detallados Estimados", ari.desgravamen_estimado_bs, ari.desgravamen_estimado_ut])
+    else:
+        ws.append(["B. Desgravamen Único Aplicado (Art. 61 Ley de ISLR = 774 UT)", ari.desgravamen_estimado_bs, ari.desgravamen_estimado_ut])
+
+    ws.append(["C. Enriquecimiento Neto Gravable Estimado (A - B)", "", ari.enriquecimiento_gravable_ut])
+    ws[ws.max_row][0].font = bold_font
+    ws[ws.max_row][2].font = bold_font
+    ws.append([])
+
+    ws.append(["3. DETERMINACIÓN DEL IMPUESTO Y REBAJAS (TARIFA N° 1 ART. 50)", "DETALLE", "VALOR"])
+    ws[ws.max_row][0].fill = section_fill
+    ws[ws.max_row][0].font = bold_font
+    ws.append([f"D. Impuesto según Tarifa N° 1 ({ari.tramo_porcentaje}% - Sustraendo {ari.sustraendo_ut} UT)", "UT", ari.impuesto_segun_tarifa_ut])
+    ws.append([f"E. Rebaja Personal (10 UT) + {ari.cargas_familiares} Carga(s) Familiar(es)", "UT", ari.rebaja_personal_y_cargas_ut])
+    ws.append(["F. Impuestos Retenidos de Más en Años Anteriores", "UT", ari.rebaja_exceso_anos_ant_ut])
+    ws.append(["G. Impuesto Estimado a Retener en el Ejercicio Fiscal", "Bs. / UT", f"{ari.impuesto_estimado_anual_bs} Bs. ({ari.impuesto_estimado_anual_ut} UT)"])
+    ws[ws.max_row][0].font = bold_font
+
+    if ari.es_variacion:
+        ws.append([])
+        ws.append(["4. DATOS DE VARIACIÓN EN CURSO DEL AÑO (ART. 7 DECRETO 1.808)", "BOLÍVARES (Bs.)", ""])
+        ws[ws.max_row][0].fill = section_fill
+        ws[ws.max_row][0].font = bold_font
+        ws.append(["H1. Remuneraciones Percibidas hasta la Fecha", ari.remuneraciones_percibidas_hasta_fecha_bs, ""])
+        ws.append(["H2. Impuesto ya Retenido hasta la Fecha", ari.impuesto_retenido_hasta_fecha_bs, ""])
+
+    ws.append([])
+    ws.append([
+        "PORCENTAJE OFICIAL DE RETENCIÓN AR-I A APLICAR EN NÓMINA (%)",
+        f"{ari.porcentaje_retencion_ari}%",
+        f"Retención mensual ref.: Bs. {ari.retencion_mensual_estimada_bs}",
+    ])
+    res_row = ws.max_row
+    for c_idx in range(1, 4):
+        ws.cell(row=res_row, column=c_idx).fill = accent_fill
+        ws.cell(row=res_row, column=c_idx).font = white_bold
+
+    ws.append([])
+    ws.append(["Respaldo Real Verificado en FactuVE (Facturas Art. 60 Confirmadas):", ari.termometro_facturas.facturas_reales_confirmadas_bs, "Bs."])
+    ws.append([])
+    ws.append(["Firma del Trabajador:", "_______________________________", "Recibido por Agente de Retención (RRHH): _______________________"])
+
+    ws.column_dimensions["A"].width = 62
+    ws.column_dimensions["B"].width = 28
+    ws.column_dimensions["C"].width = 34
+
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
+def generate_cierre_iva_forma30_xlsx(
+    cierre: CierreIvaPeriodoResponse,
+    facturas: list[FacturaGuardada],
+) -> bytes:
+    """
+    Genera archivo Excel (.xlsx) con 2 pestañas para Empresas (J/G):
+    1. Resumen Pre-Liquidación Forma 30 IVA + Anticipo ISLR + Retenciones Decreto 1.808.
+    2. Libro de Compras detallado del período (Mes completo o Quincena 1 / Quincena 2).
+    """
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Resumen_Forma30_Cierre"
+
+    dark_fill = PatternFill(start_color="0F172A", end_color="0F172A", fill_type="solid")
+    section_fill = PatternFill(start_color="E2E8F0", end_color="E2E8F0", fill_type="solid")
+    white_bold = Font(color="FFFFFF", bold=True)
+    bold_font = Font(bold=True)
+
+    ws.append(["HOJA DE CIERRE FISCAL EMPRESAS — PRE-LIQUIDACIÓN FORMA 30 IVA Y ANTICIPOS", ""])
+    ws[1][0].fill = dark_fill
+    ws[1][0].font = white_bold
+    ws.append(["Contribuyente:", sanitize_spreadsheet_cell(f"{cierre.nombre_contribuyente} ({cierre.rif_contribuyente})")])
+    ws.append(["Período Declarado:", sanitize_spreadsheet_cell(cierre.etiqueta_periodo)])
+    ws.append([
+        "Régimen:",
+        "Sujeto Pasivo Especial (Quincenal)"
+        if cierre.regimen_iva == "especial_quincenal"
+        else "Contribuyente Ordinario (Mensual)",
+    ])
+    ws.append(["Comprobantes de Compra Confirmados en el Período:", cierre.cantidad_facturas_confirmadas])
+    ws.append([])
+
+    ws.append(["1. CONCILIACIÓN DE IVA DEL PERÍODO (BORRADOR FORMA 30)", "BOLÍVARES (Bs.)"])
+    ws[ws.max_row][0].fill = section_fill
+    ws[ws.max_row][0].font = bold_font
+    ws[ws.max_row][1].fill = section_fill
+    ws[ws.max_row][1].font = bold_font
+
+    ws.append(["Compras No Gravadas / Exentas del Período", cierre.compras_exentas_bs])
+    ws.append(["Base Imponible Compras del Período (16% + 8%)", cierre.compras_base_imponible_bs])
+    ws.append(["(+) Débito Fiscal de Ventas del Período", cierre.debito_fiscal_ventas_bs])
+    ws.append(["(-) Crédito Fiscal del Libro de Compras Confirmado", cierre.credito_fiscal_compras_bs])
+    ws.append(["(-) Excedente de Crédito Fiscal del Período Anterior", cierre.excedente_periodo_ant_bs])
+    ws.append(["(-) Retenciones de IVA Soportadas (75% / 100% Clientes Especiales)", cierre.retenciones_iva_recibidas_bs])
+    ws.append(["(=) CUOTA DE IVA NETO A PAGAR EN FORMA 30", cierre.cuota_iva_a_pagar_bs])
+    ws[ws.max_row][0].font = bold_font
+    ws[ws.max_row][1].font = bold_font
+    ws.append(["Excedente de Crédito Fiscal Trasladable al Próximo Período", cierre.excedente_credito_siguiente_bs])
+    ws.append(["Excedente de Retenciones de IVA Trasladable al Próximo Período", cierre.excedente_retenciones_siguiente_bs])
+    ws.append([])
+
+    ws.append(["2. ANTICIPO DE ISLR Y RETENCIONES A PROVEEDORES (DECRETO 1.808)", "BOLÍVARES (Bs.)"])
+    ws[ws.max_row][0].fill = section_fill
+    ws[ws.max_row][0].font = bold_font
+    ws.append(["Ingresos Brutos Declarados en el Período", cierre.ingresos_brutos_periodo_bs])
+    ws.append([f"Anticipo de ISLR ({cierre.porcentaje_anticipo_islr}%)", cierre.anticipo_islr_estimado_bs])
+    ws.append(["Retenciones de ISLR Practicadas a Proveedores a Enterar (Decreto 1.808)", cierre.retenciones_islr_terceros_bs])
+    ws.append(["TOTAL FLUJO DE CAJA TRIBUTARIO ESTIMADO DEL PERÍODO", cierre.total_tesoreria_periodo_bs])
+    ws[ws.max_row][0].font = bold_font
+    ws[ws.max_row][1].font = bold_font
+
+    ws.column_dimensions["A"].width = 64
+    ws.column_dimensions["B"].width = 24
+
+    # Pestaña 2: Libro de Compras Detallado del mismo corte (Mes o Quincena)
+    ws2 = wb.create_sheet(title="Libro_Compras_Corte")
+    ws2.append(LIBRO_COMPRAS_HEADERS)
+    for cell in ws2[1]:
+        cell.fill = dark_fill
+        cell.font = white_bold
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+
+    for f in sorted(facturas, key=lambda x: (x.fecha_emision, x.numero_factura)):
+        ws2.append(_factura_to_decimal_row(f))
+
+    for col in ws2.columns:
+        max_len = max(len(str(c.value or "")) for c in col)
+        ws2.column_dimensions[col[0].column_letter].width = min(max(max_len + 3, 12), 38)
+
+    out = io.BytesIO()
+    wb.save(out)
     return out.getvalue()

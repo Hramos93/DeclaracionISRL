@@ -102,6 +102,7 @@ export interface UsuarioPerfil {
 }
 
 export type ColorCajita = 'emerald' | 'sky' | 'amber' | 'violet' | 'rose' | 'slate';
+export type RegimenIvaEmpresa = 'ordinario_mensual' | 'especial_quincenal';
 
 export interface ProyectoFiscal {
   id: string;
@@ -112,6 +113,7 @@ export interface ProyectoFiscal {
   rif_fiscal: string;
   nombre_responsable: string;
   carpeta_comprobantes: string;
+  regimen_iva?: RegimenIvaEmpresa;
   color_cajita: ColorCajita;
   tiene_pin: boolean;
   activo_en_sesion: boolean;
@@ -177,6 +179,7 @@ export interface RubroDashboardItem {
 export interface DashboardMensualResponse {
   anio: number;
   mes: number;
+  quincena?: number;
   categoria_filtro: RubroGasto | null;
   cantidad_confirmadas: number;
   cantidad_por_revisar: number;
@@ -262,8 +265,109 @@ export interface SimulacionIslrAnualResponse {
   rebaja_personal_y_cargas_ut: string;
   impuesto_determinado_ut: string;
   impuesto_determinado_bs: string;
+  anticipos_islr_pagados_bs?: string;
   islr_neto_a_pagar_bs: string;
   credito_fiscal_a_favor_bs: string;
+}
+
+export interface CierreIvaPeriodoInput {
+  quincena: number;
+  debito_fiscal_ventas_bs: string;
+  excedente_periodo_ant_bs: string;
+  retenciones_iva_recibidas_bs: string;
+  ingresos_brutos_periodo_bs: string;
+  porcentaje_anticipo_islr: string;
+  retenciones_islr_terceros_bs: string;
+}
+
+export interface CierreIvaPeriodoResponse {
+  anio: number;
+  mes: number;
+  quincena: number;
+  etiqueta_periodo: string;
+  regimen_iva: RegimenIvaEmpresa;
+  nombre_contribuyente: string;
+  rif_contribuyente: string;
+  cantidad_facturas_confirmadas: number;
+  compras_exentas_bs: string;
+  compras_base_imponible_bs: string;
+  credito_fiscal_compras_bs: string;
+  debito_fiscal_ventas_bs: string;
+  excedente_periodo_ant_bs: string;
+  retenciones_iva_recibidas_bs: string;
+  cuota_iva_a_pagar_bs: string;
+  excedente_credito_siguiente_bs: string;
+  excedente_retenciones_siguiente_bs: string;
+  ingresos_brutos_periodo_bs: string;
+  porcentaje_anticipo_islr: string;
+  anticipo_islr_estimado_bs: string;
+  retenciones_islr_terceros_bs: string;
+  total_tesoreria_periodo_bs: string;
+}
+
+export interface PerfilAriInput {
+  mes_variacion: number;
+  empresa_agente_retencion: string;
+  rif_agente_retencion: string;
+  remuneraciones_estimadas_bs: string;
+  usar_desgravamen_detallado: boolean;
+  est_educacion_bs: string;
+  est_hcm_seguros_bs: string;
+  est_servicios_medicos_bs: string;
+  est_vivienda_bs: string;
+  cargas_familiares: number;
+  impuestos_retenidos_exceso_ant_bs: string;
+  remuneraciones_percibidas_hasta_fecha_bs: string;
+  impuesto_retenido_hasta_fecha_bs: string;
+  valor_ut_bs: string;
+}
+
+export interface TermometroAriFacturas {
+  estado: 'superavit_facturas' | 'en_meta_774_ut' | 'deficit_facturas';
+  desgravamen_estimado_ari_bs: string;
+  facturas_reales_confirmadas_bs: string;
+  salud_real_bs: string;
+  educacion_real_bs: string;
+  vivienda_real_bs: string;
+  diferencia_bs: string;
+  mensaje: string;
+}
+
+export interface CalculoAriResponse {
+  anio: number;
+  mes_variacion: number;
+  etiqueta_presentacion: string;
+  es_variacion: boolean;
+  nombre_contribuyente: string;
+  rif_contribuyente: string;
+  empresa_agente_retencion: string;
+  rif_agente_retencion: string;
+  valor_ut_bs: string;
+  remuneraciones_estimadas_bs: string;
+  remuneraciones_estimadas_ut: string;
+  supera_1000_ut: boolean;
+  usar_desgravamen_detallado: boolean;
+  est_educacion_bs: string;
+  est_hcm_seguros_bs: string;
+  est_servicios_medicos_bs: string;
+  est_vivienda_bs: string;
+  desgravamen_estimado_bs: string;
+  desgravamen_estimado_ut: string;
+  enriquecimiento_gravable_ut: string;
+  tramo_porcentaje: string;
+  sustraendo_ut: string;
+  impuesto_segun_tarifa_ut: string;
+  cargas_familiares: number;
+  rebaja_personal_y_cargas_ut: string;
+  impuestos_retenidos_exceso_ant_bs: string;
+  rebaja_exceso_anos_ant_ut: string;
+  impuesto_estimado_anual_ut: string;
+  impuesto_estimado_anual_bs: string;
+  remuneraciones_percibidas_hasta_fecha_bs: string;
+  impuesto_retenido_hasta_fecha_bs: string;
+  porcentaje_retencion_ari: string;
+  retencion_mensual_estimada_bs: string;
+  termometro_facturas: TermometroAriFacturas;
 }
 
 export const RUBRO_LABELS: Record<RubroGasto, string> = {

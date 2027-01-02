@@ -1,12 +1,17 @@
 import type {
+  CalculoAriResponse,
+  CierreIvaPeriodoInput,
+  CierreIvaPeriodoResponse,
   ColorCajita,
   DashboardMensualResponse,
   EstadoFactura,
   ExtraccionPreviewResponse,
   FacturaExtraida,
   FacturaGuardada,
+  PerfilAriInput,
   PerfilIslrAnualInput,
   ProyectoFiscal,
+  RegimenIvaEmpresa,
   ResumenAnualResponse,
   RubroGasto,
   SimulacionIslrAnualResponse,
@@ -115,6 +120,7 @@ export async function deleteFactura(id: string): Promise<void> {
 export async function fetchFacturas(params: {
   anio: number;
   mes: number;
+  quincena?: number;
   categoria?: RubroGasto | null;
   estado?: EstadoFactura | null;
 }): Promise<FacturaGuardada[]> {
@@ -122,6 +128,9 @@ export async function fetchFacturas(params: {
     anio: String(params.anio),
     mes: String(params.mes)
   });
+  if (params.quincena === 1 || params.quincena === 2) {
+    qs.set('quincena', String(params.quincena));
+  }
   if (params.categoria) qs.set('categoria', params.categoria);
   if (params.estado) qs.set('estado', params.estado);
   return requestJson<FacturaGuardada[]>(`${API_BASE}/facturas?${qs.toString()}`);
@@ -130,9 +139,13 @@ export async function fetchFacturas(params: {
 export async function fetchDashboardMensual(params: {
   anio: number;
   mes: number;
+  quincena?: number;
   categoria?: RubroGasto | null;
 }): Promise<DashboardMensualResponse> {
   const qs = new URLSearchParams();
+  if (params.quincena === 1 || params.quincena === 2) {
+    qs.set('quincena', String(params.quincena));
+  }
   if (params.categoria) qs.set('categoria', params.categoria);
   const suffix = qs.toString() ? `?${qs.toString()}` : '';
   return requestJson<DashboardMensualResponse>(
@@ -197,9 +210,63 @@ export function getReceiptPreviewUrl(params: {
 export function getExportUrl(params: {
   anio: number;
   mes: number;
+  quincena?: number;
   formato: 'csv' | 'xlsx' | 'zip';
 }): string {
-  return `${API_BASE}/export/${params.anio}/${params.mes}?formato=${params.formato}&solo_confirmadas=true`;
+  const qPart =
+    params.quincena === 1 || params.quincena === 2 ? `&quincena=${params.quincena}` : '';
+  return `${API_BASE}/export/${params.anio}/${params.mes}?formato=${params.formato}&solo_confirmadas=true${qPart}`;
+}
+
+export async function fetchCierreIvaPeriodo(params: {
+  anio: number;
+  mes: number;
+  quincena?: number;
+}): Promise<CierreIvaPeriodoResponse> {
+  const q = params.quincena === 1 || params.quincena === 2 ? params.quincena : 0;
+  return requestJson<CierreIvaPeriodoResponse>(
+    `${API_BASE}/cierre-iva/${params.anio}/${params.mes}?quincena=${q}`
+  );
+}
+
+export async function updateCierreIvaPeriodo(
+  anio: number,
+  mes: number,
+  payload: CierreIvaPeriodoInput
+): Promise<CierreIvaPeriodoResponse> {
+  return requestJson<CierreIvaPeriodoResponse>(`${API_BASE}/cierre-iva/${anio}/${mes}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+}
+
+export function getCierreIvaExportUrl(params: {
+  anio: number;
+  mes: number;
+  quincena?: number;
+}): string {
+  const q = params.quincena === 1 || params.quincena === 2 ? params.quincena : 0;
+  return `${API_BASE}/cierre-iva/${params.anio}/${params.mes}/export?quincena=${q}`;
+}
+
+export async function fetchCalculoAri(anio: number): Promise<CalculoAriResponse> {
+  return requestJson<CalculoAriResponse>(`${API_BASE}/islr/${anio}/ari`);
+}
+
+export async function updateCalculoAri(
+  anio: number,
+  payload: PerfilAriInput
+): Promise<CalculoAriResponse> {
+  return requestJson<CalculoAriResponse>(`${API_BASE}/islr/${anio}/ari`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+}
+
+export function getPlanillaAriExportUrl(anio: number): string {
+  return `${API_BASE}/islr/${anio}/ari/export`;
 }
 
 export async function fetchTasaBcvStatus(fechaIso: string): Promise<TasaBcvStatusResponse> {
@@ -307,6 +374,7 @@ export async function createProyecto(params: {
   tipo_documento: string;
   cedula_contribuyente: string;
   nombre_responsable: string;
+  regimen_iva?: RegimenIvaEmpresa;
   color_cajita?: ColorCajita;
   pin?: string;
 }): Promise<ProyectoFiscal> {
@@ -319,6 +387,7 @@ export async function createProyecto(params: {
       tipo_documento: params.tipo_documento,
       cedula_contribuyente: params.cedula_contribuyente,
       nombre_responsable: params.nombre_responsable,
+      regimen_iva: params.regimen_iva ?? 'ordinario_mensual',
       color_cajita: params.color_cajita ?? 'emerald',
       pin: params.pin && params.pin.trim() ? params.pin.trim() : null
     })

@@ -33,6 +33,7 @@ import type {
   FacturaExtraida,
   FacturaGuardada,
   ProyectoFiscal,
+  RegimenIvaEmpresa,
   RubroGasto,
   UsuarioPerfil
 } from './types/factura';
@@ -103,6 +104,7 @@ export function App() {
   // Estado del Dashboard Mensual
   const [anio, setAnio] = useState<number>(now.getFullYear());
   const [mes, setMes] = useState<number>(now.getMonth() + 1);
+  const [quincena, setQuincena] = useState<number>(0);
   const [categoriaFiltro, setCategoriaFiltro] = useState<RubroGasto | null>(null);
   const [estadoFiltro, setEstadoFiltro] = useState<EstadoFactura | null>(null);
   const [statusToast, setStatusToast] = useState<string | null>(null);
@@ -144,8 +146,14 @@ export function App() {
     setIsLoadingDashboard(true);
     try {
       const [dashResp, listResp] = await Promise.all([
-        fetchDashboardMensual({ anio, mes, categoria: categoriaFiltro }),
-        fetchFacturas({ anio, mes, categoria: categoriaFiltro, estado: estadoFiltro })
+        fetchDashboardMensual({ anio, mes, quincena, categoria: categoriaFiltro }),
+        fetchFacturas({
+          anio,
+          mes,
+          quincena,
+          categoria: categoriaFiltro,
+          estado: estadoFiltro
+        })
       ]);
       setDashboard(dashResp);
       setFacturas(listResp);
@@ -160,7 +168,7 @@ export function App() {
     } finally {
       setIsLoadingDashboard(false);
     }
-  }, [anio, mes, categoriaFiltro, estadoFiltro, checkTodayBcvStatus]);
+  }, [anio, mes, quincena, categoriaFiltro, estadoFiltro, checkTodayBcvStatus]);
 
   const refreshOfflineCount = useCallback(async () => {
     const queued = await listOfflineReceipts();
@@ -236,6 +244,7 @@ export function App() {
     tipo_documento: string;
     cedula_contribuyente: string;
     nombre_responsable: string;
+    regimen_iva: RegimenIvaEmpresa;
     color_cajita: ColorCajita;
     pin?: string;
   }) => {
@@ -243,6 +252,7 @@ export function App() {
     setProjectError(null);
     try {
       const created = await createProyecto(params);
+      setQuincena(created.regimen_iva === 'especial_quincenal' ? 1 : 0);
       setDraft(null);
       setEditingId(null);
       setStagedToken(undefined);
@@ -265,6 +275,12 @@ export function App() {
     setProjectError(null);
     try {
       if (project.id !== activeProject?.id || pin) {
+        const defaultQ =
+          (project.tipo_documento === 'J' || project.tipo_documento === 'G') &&
+          project.regimen_iva === 'especial_quincenal'
+            ? 1
+            : 0;
+        setQuincena(defaultQ);
         await activarProyecto({ projectId: project.id, pin });
         setDraft(null);
         setEditingId(null);
@@ -675,6 +691,10 @@ export function App() {
         <DashboardMensualView
           anio={anio}
           mes={mes}
+          quincena={quincena}
+          isEmpresaJuridica={
+            activeProject?.tipo_documento === 'J' || activeProject?.tipo_documento === 'G'
+          }
           categoriaFiltro={categoriaFiltro}
           estadoFiltro={estadoFiltro}
           dashboard={dashboard}
@@ -688,6 +708,7 @@ export function App() {
             setAnio(y);
             setMes(m);
           }}
+          onChangeQuincena={setQuincena}
           onChangeCategoria={setCategoriaFiltro}
           onChangeEstado={setEstadoFiltro}
           onEditFactura={handleEditExisting}

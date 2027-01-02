@@ -109,6 +109,7 @@ class FactuVERepository:
             self._migrate_legacy_facturas_schema_if_needed(conn, ddl)
             conn.executescript(ddl)
             self._migrate_buyer_columns_if_needed(conn)
+            self._migrate_proyectos_regimen_if_needed(conn)
             self._heal_broken_items_fk_if_needed(conn)
             conn.execute("PRAGMA foreign_keys = ON;")
             # Limpia semillas antiguas de demostración (< 100 Bs.) que no estén referenciadas por facturas
@@ -261,6 +262,19 @@ class FactuVERepository:
             )
             altered = True
         if altered:
+            conn.commit()
+
+    @staticmethod
+    def _migrate_proyectos_regimen_if_needed(conn: Any) -> None:
+        row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='proyectos'"
+        ).fetchone()
+        if row is None or not row["sql"]:
+            return
+        if "regimen_iva" not in str(row["sql"]):
+            conn.execute(
+                "ALTER TABLE proyectos ADD COLUMN regimen_iva TEXT NOT NULL DEFAULT 'ordinario_mensual';"
+            )
             conn.commit()
 
     @staticmethod
@@ -500,6 +514,7 @@ class FactuVERepository:
         tipo_documento: str,
         cedula_contribuyente: str,
         nombre_responsable: str,
+        regimen_iva: str = "ordinario_mensual",
         color_cajita: str = "emerald",
         pin: Optional[str] = None,
     ) -> dict[str, Any]:
@@ -518,6 +533,11 @@ class FactuVERepository:
         pin_hash = hash_user_pin(pin) if pin and pin.strip() else None
         project_id = f"prj_{uuid.uuid4().hex[:16]}"
         carpeta = build_safe_project_folder(proy_limpio, project_id)
+        regimen_val = (
+            regimen_iva
+            if regimen_iva in ("ordinario_mensual", "especial_quincenal")
+            else "ordinario_mensual"
+        )
         color_val = (
             color_cajita
             if color_cajita in ("emerald", "sky", "amber", "violet", "rose", "slate")
@@ -534,8 +554,8 @@ class FactuVERepository:
                 INSERT INTO proyectos (
                     id, nombre_proyecto, nombre_contribuyente, tipo_documento,
                     cedula_base, rif_fiscal, nombre_responsable, carpeta_comprobantes,
-                    color_cajita, pin_pbkdf2_hash
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    regimen_iva, color_cajita, pin_pbkdf2_hash
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     project_id,
@@ -546,6 +566,7 @@ class FactuVERepository:
                     rif_fiscal,
                     resp_limpio,
                     carpeta,
+                    regimen_val,
                     color_val,
                     pin_hash,
                 ),
@@ -611,7 +632,7 @@ class FactuVERepository:
                 """
                 SELECT id, nombre_proyecto, nombre_contribuyente, tipo_documento,
                        cedula_base, rif_fiscal, nombre_responsable, carpeta_comprobantes,
-                       color_cajita, pin_pbkdf2_hash, created_at
+                       regimen_iva, color_cajita, pin_pbkdf2_hash, created_at
                 FROM proyectos
                 ORDER BY created_at DESC
                 """
@@ -628,7 +649,7 @@ class FactuVERepository:
                 """
                 SELECT id, nombre_proyecto, nombre_contribuyente, tipo_documento,
                        cedula_base, rif_fiscal, nombre_responsable, carpeta_comprobantes,
-                       color_cajita, pin_pbkdf2_hash, created_at
+                       regimen_iva, color_cajita, pin_pbkdf2_hash, created_at
                 FROM proyectos
                 WHERE id = ?
                 LIMIT 1
@@ -649,7 +670,7 @@ class FactuVERepository:
                 """
                 SELECT id, nombre_proyecto, nombre_contribuyente, tipo_documento,
                        cedula_base, rif_fiscal, nombre_responsable, carpeta_comprobantes,
-                       color_cajita, pin_pbkdf2_hash, created_at
+                       regimen_iva, color_cajita, pin_pbkdf2_hash, created_at
                 FROM proyectos
                 ORDER BY created_at ASC
                 LIMIT 1
@@ -705,6 +726,7 @@ class FactuVERepository:
                 "cedula_base": proj["cedula_base"],
                 "rif_fiscal": proj["rif_fiscal"],
                 "carpeta_comprobantes": proj["carpeta_comprobantes"],
+                "regimen_iva": proj["regimen_iva"],
                 "nombre_proyecto": proj["nombre_proyecto"],
                 "nombre_responsable": proj["nombre_responsable"],
             }
@@ -811,9 +833,293 @@ class FactuVERepository:
             self._close_if_ephemeral(conn)
         return self.get_perfil_islr_anual(owner_id, anio)
 
+    # ------------------------------------------------------------------
+    # Cierres Mensuales / Quincenales Forma 30 IVA + Anticipos ISLR (Empresas)
+    # ------------------------------------------------------------------
+    def get_cierre_iva_periodo(
+        self, owner_id: str, anio: int, mes: int, quincena: int = 0
+    ) -> dict[str, Any]:
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                """
+                SELECT debito_fiscal_ventas_bs, excedente_periodo_ant_bs,
+                       retenciones_iva_recibidas_bs, ingresos_brutos_periodo_bs,
+                       porcentaje_anticipo_islr, retenciones_islr_terceros_bs
+                FROM cierres_iva_periodo
+                WHERE owner_id = ? AND anio = ? AND mes = ? AND quincena = ?
+                LIMIT 1
+                """,
+                (owner_id, anio, mes, quincena),
+            ).fetchone()
+            if row is None:
+                return {
+                    "owner_id": owner_id,
+                    "anio": anio,
+                    "mes": mes,
+                    "quincena": quincena,
+                    "debito_fiscal_ventas_bs": Decimal("0.00"),
+                    "excedente_periodo_ant_bs": Decimal("0.00"),
+                    "retenciones_iva_recibidas_bs": Decimal("0.00"),
+                    "ingresos_brutos_periodo_bs": Decimal("0.00"),
+                    "porcentaje_anticipo_islr": Decimal("1.00"),
+                    "retenciones_islr_terceros_bs": Decimal("0.00"),
+                }
+            return {
+                "owner_id": owner_id,
+                "anio": anio,
+                "mes": mes,
+                "quincena": quincena,
+                "debito_fiscal_ventas_bs": quantize_money(
+                    Decimal(str(row["debito_fiscal_ventas_bs"]))
+                ),
+                "excedente_periodo_ant_bs": quantize_money(
+                    Decimal(str(row["excedente_periodo_ant_bs"]))
+                ),
+                "retenciones_iva_recibidas_bs": quantize_money(
+                    Decimal(str(row["retenciones_iva_recibidas_bs"]))
+                ),
+                "ingresos_brutos_periodo_bs": quantize_money(
+                    Decimal(str(row["ingresos_brutos_periodo_bs"]))
+                ),
+                "porcentaje_anticipo_islr": quantize_money(
+                    Decimal(str(row["porcentaje_anticipo_islr"]))
+                ),
+                "retenciones_islr_terceros_bs": quantize_money(
+                    Decimal(str(row["retenciones_islr_terceros_bs"]))
+                ),
+            }
+        finally:
+            self._close_if_ephemeral(conn)
+
+    def upsert_cierre_iva_periodo(
+        self,
+        *,
+        owner_id: str,
+        anio: int,
+        mes: int,
+        quincena: int,
+        debito_fiscal_ventas_bs: Decimal,
+        excedente_periodo_ant_bs: Decimal,
+        retenciones_iva_recibidas_bs: Decimal,
+        ingresos_brutos_periodo_bs: Decimal,
+        porcentaje_anticipo_islr: Decimal,
+        retenciones_islr_terceros_bs: Decimal,
+    ) -> dict[str, Any]:
+        conn = self._connect()
+        try:
+            conn.execute(
+                """
+                INSERT INTO cierres_iva_periodo (
+                    owner_id, anio, mes, quincena, debito_fiscal_ventas_bs,
+                    excedente_periodo_ant_bs, retenciones_iva_recibidas_bs,
+                    ingresos_brutos_periodo_bs, porcentaje_anticipo_islr,
+                    retenciones_islr_terceros_bs, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+                ON CONFLICT(owner_id, anio, mes, quincena) DO UPDATE SET
+                    debito_fiscal_ventas_bs = excluded.debito_fiscal_ventas_bs,
+                    excedente_periodo_ant_bs = excluded.excedente_periodo_ant_bs,
+                    retenciones_iva_recibidas_bs = excluded.retenciones_iva_recibidas_bs,
+                    ingresos_brutos_periodo_bs = excluded.ingresos_brutos_periodo_bs,
+                    porcentaje_anticipo_islr = excluded.porcentaje_anticipo_islr,
+                    retenciones_islr_terceros_bs = excluded.retenciones_islr_terceros_bs,
+                    updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                """,
+                (
+                    owner_id,
+                    anio,
+                    mes,
+                    quincena,
+                    str(quantize_money(debito_fiscal_ventas_bs)),
+                    str(quantize_money(excedente_periodo_ant_bs)),
+                    str(quantize_money(retenciones_iva_recibidas_bs)),
+                    str(quantize_money(ingresos_brutos_periodo_bs)),
+                    str(quantize_money(porcentaje_anticipo_islr)),
+                    str(quantize_money(retenciones_islr_terceros_bs)),
+                ),
+            )
+            conn.commit()
+        finally:
+            self._close_if_ephemeral(conn)
+        return self.get_cierre_iva_periodo(owner_id, anio, mes, quincena)
+
+    def sum_anticipos_islr_anio(self, owner_id: str, anio: int) -> Decimal:
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                """
+                SELECT ingresos_brutos_periodo_bs, porcentaje_anticipo_islr
+                FROM cierres_iva_periodo
+                WHERE owner_id = ? AND anio = ?
+                """,
+                (owner_id, anio),
+            ).fetchall()
+            total = Decimal("0.00")
+            for r in rows:
+                ing = Decimal(str(r["ingresos_brutos_periodo_bs"]))
+                pct = Decimal(str(r["porcentaje_anticipo_islr"]))
+                total += quantize_money(ing * (pct / Decimal("100")))
+            return quantize_money(total)
+        finally:
+            self._close_if_ephemeral(conn)
+
+    # ------------------------------------------------------------------
+    # Planilla AR-I Decreto 1.808 (Personas Naturales Asalariadas)
+    # ------------------------------------------------------------------
+    def get_perfil_ari_anual(self, owner_id: str, anio: int) -> dict[str, Any]:
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                """
+                SELECT *
+                FROM perfiles_ari_anual
+                WHERE owner_id = ? AND anio = ?
+                LIMIT 1
+                """,
+                (owner_id, anio),
+            ).fetchone()
+            if row is None:
+                return {
+                    "owner_id": owner_id,
+                    "anio": anio,
+                    "mes_variacion": 1,
+                    "empresa_agente_retencion": "",
+                    "rif_agente_retencion": "",
+                    "remuneraciones_estimadas_bs": Decimal("0.00"),
+                    "usar_desgravamen_detallado": False,
+                    "est_educacion_bs": Decimal("0.00"),
+                    "est_hcm_seguros_bs": Decimal("0.00"),
+                    "est_servicios_medicos_bs": Decimal("0.00"),
+                    "est_vivienda_bs": Decimal("0.00"),
+                    "cargas_familiares": 0,
+                    "impuestos_retenidos_exceso_ant_bs": Decimal("0.00"),
+                    "remuneraciones_percibidas_hasta_fecha_bs": Decimal("0.00"),
+                    "impuesto_retenido_hasta_fecha_bs": Decimal("0.00"),
+                    "valor_ut_bs": Decimal("9.00"),
+                }
+            return {
+                "owner_id": str(row["owner_id"]),
+                "anio": int(row["anio"]),
+                "mes_variacion": int(row["mes_variacion"]),
+                "empresa_agente_retencion": str(row["empresa_agente_retencion"] or ""),
+                "rif_agente_retencion": str(row["rif_agente_retencion"] or ""),
+                "remuneraciones_estimadas_bs": quantize_money(
+                    Decimal(str(row["remuneraciones_estimadas_bs"]))
+                ),
+                "usar_desgravamen_detallado": bool(
+                    int(row["usar_desgravamen_detallado"])
+                ),
+                "est_educacion_bs": quantize_money(
+                    Decimal(str(row["est_educacion_bs"]))
+                ),
+                "est_hcm_seguros_bs": quantize_money(
+                    Decimal(str(row["est_hcm_seguros_bs"]))
+                ),
+                "est_servicios_medicos_bs": quantize_money(
+                    Decimal(str(row["est_servicios_medicos_bs"]))
+                ),
+                "est_vivienda_bs": quantize_money(
+                    Decimal(str(row["est_vivienda_bs"]))
+                ),
+                "cargas_familiares": int(row["cargas_familiares"]),
+                "impuestos_retenidos_exceso_ant_bs": quantize_money(
+                    Decimal(str(row["impuestos_retenidos_exceso_ant_bs"]))
+                ),
+                "remuneraciones_percibidas_hasta_fecha_bs": quantize_money(
+                    Decimal(str(row["remuneraciones_percibidas_hasta_fecha_bs"]))
+                ),
+                "impuesto_retenido_hasta_fecha_bs": quantize_money(
+                    Decimal(str(row["impuesto_retenido_hasta_fecha_bs"]))
+                ),
+                "valor_ut_bs": Decimal(str(row["valor_ut_bs"])).quantize(
+                    Decimal("0.0001")
+                ),
+            }
+        finally:
+            self._close_if_ephemeral(conn)
+
+    def upsert_perfil_ari_anual(
+        self,
+        *,
+        owner_id: str,
+        anio: int,
+        mes_variacion: int,
+        empresa_agente_retencion: str,
+        rif_agente_retencion: str,
+        remuneraciones_estimadas_bs: Decimal,
+        usar_desgravamen_detallado: bool,
+        est_educacion_bs: Decimal,
+        est_hcm_seguros_bs: Decimal,
+        est_servicios_medicos_bs: Decimal,
+        est_vivienda_bs: Decimal,
+        cargas_familiares: int,
+        impuestos_retenidos_exceso_ant_bs: Decimal,
+        remuneraciones_percibidas_hasta_fecha_bs: Decimal,
+        impuesto_retenido_hasta_fecha_bs: Decimal,
+        valor_ut_bs: Decimal,
+    ) -> dict[str, Any]:
+        conn = self._connect()
+        try:
+            conn.execute(
+                """
+                INSERT INTO perfiles_ari_anual (
+                    owner_id, anio, mes_variacion, empresa_agente_retencion,
+                    rif_agente_retencion, remuneraciones_estimadas_bs,
+                    usar_desgravamen_detallado, est_educacion_bs, est_hcm_seguros_bs,
+                    est_servicios_medicos_bs, est_vivienda_bs, cargas_familiares,
+                    impuestos_retenidos_exceso_ant_bs, remuneraciones_percibidas_hasta_fecha_bs,
+                    impuesto_retenido_hasta_fecha_bs, valor_ut_bs, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+                ON CONFLICT(owner_id, anio) DO UPDATE SET
+                    mes_variacion = excluded.mes_variacion,
+                    empresa_agente_retencion = excluded.empresa_agente_retencion,
+                    rif_agente_retencion = excluded.rif_agente_retencion,
+                    remuneraciones_estimadas_bs = excluded.remuneraciones_estimadas_bs,
+                    usar_desgravamen_detallado = excluded.usar_desgravamen_detallado,
+                    est_educacion_bs = excluded.est_educacion_bs,
+                    est_hcm_seguros_bs = excluded.est_hcm_seguros_bs,
+                    est_servicios_medicos_bs = excluded.est_servicios_medicos_bs,
+                    est_vivienda_bs = excluded.est_vivienda_bs,
+                    cargas_familiares = excluded.cargas_familiares,
+                    impuestos_retenidos_exceso_ant_bs = excluded.impuestos_retenidos_exceso_ant_bs,
+                    remuneraciones_percibidas_hasta_fecha_bs = excluded.remuneraciones_percibidas_hasta_fecha_bs,
+                    impuesto_retenido_hasta_fecha_bs = excluded.impuesto_retenido_hasta_fecha_bs,
+                    valor_ut_bs = excluded.valor_ut_bs,
+                    updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                """,
+                (
+                    owner_id,
+                    anio,
+                    int(mes_variacion),
+                    empresa_agente_retencion.strip(),
+                    rif_agente_retencion.strip().upper(),
+                    str(quantize_money(remuneraciones_estimadas_bs)),
+                    1 if usar_desgravamen_detallado else 0,
+                    str(quantize_money(est_educacion_bs)),
+                    str(quantize_money(est_hcm_seguros_bs)),
+                    str(quantize_money(est_servicios_medicos_bs)),
+                    str(quantize_money(est_vivienda_bs)),
+                    int(cargas_familiares),
+                    str(quantize_money(impuestos_retenidos_exceso_ant_bs)),
+                    str(quantize_money(remuneraciones_percibidas_hasta_fecha_bs)),
+                    str(quantize_money(impuesto_retenido_hasta_fecha_bs)),
+                    str(valor_ut_bs.quantize(Decimal("0.0001"))),
+                ),
+            )
+            conn.commit()
+        finally:
+            self._close_if_ephemeral(conn)
+        return self.get_perfil_ari_anual(owner_id, anio)
+
     @staticmethod
     def _row_to_proyecto(row: Any, st: Optional[dict[str, Any]] = None) -> dict[str, Any]:
         agg = st or {}
+        keys = row.keys() if hasattr(row, "keys") else []
+        regimen = (
+            str(row["regimen_iva"])
+            if "regimen_iva" in keys and row["regimen_iva"]
+            else "ordinario_mensual"
+        )
         return {
             "id": str(row["id"]),
             "nombre_proyecto": str(row["nombre_proyecto"]),
@@ -823,6 +1129,7 @@ class FactuVERepository:
             "rif_fiscal": str(row["rif_fiscal"]),
             "nombre_responsable": str(row["nombre_responsable"]),
             "carpeta_comprobantes": str(row["carpeta_comprobantes"]),
+            "regimen_iva": regimen,
             "color_cajita": str(row["color_cajita"] or "emerald"),
             "pin_pbkdf2_hash": str(row["pin_pbkdf2_hash"]) if row["pin_pbkdf2_hash"] else None,
             "tiene_pin": bool(row["pin_pbkdf2_hash"]),
@@ -1436,6 +1743,7 @@ class FactuVERepository:
         owner_id: str,
         anio: Optional[int] = None,
         mes: Optional[int] = None,
+        quincena: Optional[int] = None,
         categoria: Optional[RubroGasto] = None,
         estado: Optional[EstadoFactura] = None,
     ) -> list[FacturaGuardada]:
@@ -1446,6 +1754,10 @@ class FactuVERepository:
             prefix = f"{anio:04d}-{mes:02d}-%"
             clauses.append("f.fecha_emision LIKE ?")
             params.append(prefix)
+            if quincena == 1:
+                clauses.append("CAST(substr(f.fecha_emision, 9, 2) AS INTEGER) <= 15")
+            elif quincena == 2:
+                clauses.append("CAST(substr(f.fecha_emision, 9, 2) AS INTEGER) >= 16")
         elif anio is not None:
             clauses.append("f.fecha_emision LIKE ?")
             params.append(f"{anio:04d}-%")

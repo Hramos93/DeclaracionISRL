@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useId, useState, type FormEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent
+} from 'react';
+import { PlanillaAriPanel } from '../components/islr/PlanillaAriPanel';
 import {
   fetchSimulacionIslrAnual,
   updatePerfilIslrAnual
@@ -18,7 +27,12 @@ export function IslrAnualView({ anio, onChangeAnio }: IslrAnualViewProps) {
   const utId = useId();
   const cargasId = useId();
   const chkIvaId = useId();
+  const tabDefinitivaId = useId();
+  const tabAriId = useId();
+  const tabDefRef = useRef<HTMLButtonElement>(null);
+  const tabAriRef = useRef<HTMLButtonElement>(null);
 
+  const [islrSubTab, setIslrSubTab] = useState<'definitiva' | 'ari'>('definitiva');
   const [sim, setSim] = useState<SimulacionIslrAnualResponse | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -84,6 +98,18 @@ export function IslrAnualView({ anio, onChangeAnio }: IslrAnualViewProps) {
 
   const isJuridica = sim?.tipo_contribuyente === 'persona_juridica';
   const sem = sim?.semaforo_desgravamen;
+
+  const handleTabKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === 'ArrowRight' || e.key === 'End') {
+      e.preventDefault();
+      setIslrSubTab('ari');
+      tabAriRef.current?.focus();
+    } else if (e.key === 'ArrowLeft' || e.key === 'Home') {
+      e.preventDefault();
+      setIslrSubTab('definitiva');
+      tabDefRef.current?.focus();
+    }
+  };
 
   const progress774Pct = (() => {
     if (!sem || !sem.aplica_a_contribuyente) return 0;
@@ -153,6 +179,51 @@ export function IslrAnualView({ anio, onChangeAnio }: IslrAnualViewProps) {
         </div>
       )}
 
+      {/* Selector de modo para Persona Natural: Declaración Definitiva Anual vs. Planilla AR-I */}
+      {sim && !isJuridica && (
+        <div
+          role="tablist"
+          aria-label="Modalidades de Impuesto Sobre la Renta"
+          onKeyDown={handleTabKeyDown}
+          className="flex overflow-x-auto rounded-2xl border border-slate-200 bg-white px-2 shadow-xs"
+        >
+          <button
+            ref={tabDefRef}
+            id={tabDefinitivaId}
+            type="button"
+            role="tab"
+            tabIndex={islrSubTab === 'definitiva' ? 0 : -1}
+            aria-selected={islrSubTab === 'definitiva'}
+            onClick={() => setIslrSubTab('definitiva')}
+            className="relative flex-none px-4 py-3 text-xs font-bold text-slate-600 transition hover:text-slate-900 aria-selected:text-emerald-800 aria-selected:after:absolute aria-selected:after:inset-x-2 aria-selected:after:bottom-0 aria-selected:after:border-b-[3px] aria-selected:after:border-emerald-600"
+          >
+            📋 Declaración Definitiva Anual ({anio})
+          </button>
+          <button
+            ref={tabAriRef}
+            id={tabAriId}
+            type="button"
+            role="tab"
+            tabIndex={islrSubTab === 'ari' ? 0 : -1}
+            aria-selected={islrSubTab === 'ari'}
+            onClick={() => setIslrSubTab('ari')}
+            className="relative flex-none px-4 py-3 text-xs font-bold text-slate-600 transition hover:text-slate-900 aria-selected:text-emerald-800 aria-selected:after:absolute aria-selected:after:inset-x-2 aria-selected:after:bottom-0 aria-selected:after:border-b-[3px] aria-selected:after:border-emerald-600"
+          >
+            📑 Planilla AR-I (Nómina / RRHH Decreto 1.808)
+          </button>
+        </div>
+      )}
+
+      {!isJuridica && islrSubTab === 'ari' ? (
+        <div role="tabpanel" aria-labelledby={tabAriId}>
+          <PlanillaAriPanel anio={anio} />
+        </div>
+      ) : (
+        <div
+          role={!isJuridica ? 'tabpanel' : undefined}
+          aria-labelledby={!isJuridica ? tabDefinitivaId : undefined}
+          className="space-y-5"
+        >
       {/* PASO 3: Semáforo 774 UT vs. Desgravamen Detallado (Personas Naturales) */}
       {sem && sem.aplica_a_contribuyente && (
         <div
@@ -464,6 +535,17 @@ export function IslrAnualView({ anio, onChangeAnio }: IslrAnualViewProps) {
                       - Bs. {sim.retenciones_arc_bs}
                     </td>
                   </tr>
+
+                  {isJuridica && Number(sim.anticipos_islr_pagados_bs ?? '0') > 0 && (
+                    <tr>
+                      <th scope="row" className="py-2 text-left font-medium text-slate-600">
+                        (-) Anticipos de ISLR Pagados en Cierres Mensuales/Quincenales
+                      </th>
+                      <td className="py-2 text-right font-mono font-semibold text-emerald-700">
+                        - Bs. {sim.anticipos_islr_pagados_bs}
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
 
@@ -474,7 +556,7 @@ export function IslrAnualView({ anio, onChangeAnio }: IslrAnualViewProps) {
                       🎉 Excedente de Retenciones / Crédito Fiscal ISLR a tu Favor
                     </span>
                     <span className="text-[11px] text-emerald-800">
-                      Tus retenciones ARC cubren la totalidad del impuesto determinado.
+                      Tus retenciones ARC y anticipos cubren la totalidad del impuesto determinado.
                     </span>
                   </div>
                   <strong className="font-mono text-lg font-extrabold text-emerald-800">
@@ -504,6 +586,8 @@ export function IslrAnualView({ anio, onChangeAnio }: IslrAnualViewProps) {
           )}
         </div>
       </div>
+        </div>
+      )}
     </section>
   );
 }

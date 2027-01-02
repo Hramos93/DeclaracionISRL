@@ -335,6 +335,7 @@ class RubroDashboardItem(BaseModel):
 class DashboardMensualResponse(BaseModel):
     anio: int
     mes: int
+    quincena: int = 0
     categoria_filtro: Optional[RubroGasto] = None
     cantidad_confirmadas: int
     cantidad_por_revisar: int
@@ -411,6 +412,10 @@ class ProyectoCrearRequest(BaseModel):
     tipo_documento: str = Field(default="V", pattern=r"^[VEJGPvejgp]$")
     cedula_contribuyente: str = Field(min_length=5, max_length=14)
     nombre_responsable: str = Field(min_length=2, max_length=160)
+    regimen_iva: str = Field(
+        default="ordinario_mensual",
+        pattern=r"^(ordinario_mensual|especial_quincenal)$",
+    )
     color_cajita: str = Field(
         default="emerald",
         pattern=r"^(emerald|sky|amber|violet|rose|slate)$",
@@ -433,6 +438,7 @@ class ProyectoResponse(BaseModel):
     rif_fiscal: str
     nombre_responsable: str
     carpeta_comprobantes: str
+    regimen_iva: str = "ordinario_mensual"
     color_cajita: str = "emerald"
     tiene_pin: bool = False
     activo_en_sesion: bool = False
@@ -500,5 +506,127 @@ class SimulacionIslrAnualResponse(BaseModel):
     rebaja_personal_y_cargas_ut: Decimal
     impuesto_determinado_ut: Decimal
     impuesto_determinado_bs: Decimal
+    anticipos_islr_pagados_bs: Decimal = Decimal("0.00")
     islr_neto_a_pagar_bs: Decimal
     credito_fiscal_a_favor_bs: Decimal
+
+
+class CierreIvaPeriodoRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    quincena: int = Field(default=0, ge=0, le=2)
+    debito_fiscal_ventas_bs: MoneyBs = Decimal("0.00")
+    excedente_periodo_ant_bs: MoneyBs = Decimal("0.00")
+    retenciones_iva_recibidas_bs: MoneyBs = Decimal("0.00")
+    ingresos_brutos_periodo_bs: MoneyBs = Decimal("0.00")
+    porcentaje_anticipo_islr: Decimal = Field(
+        default=Decimal("1.00"),
+        ge=Decimal("0.00"),
+        le=Decimal("10.00"),
+        max_digits=6,
+        decimal_places=2,
+    )
+    retenciones_islr_terceros_bs: MoneyBs = Decimal("0.00")
+
+
+class CierreIvaPeriodoResponse(BaseModel):
+    anio: int
+    mes: int
+    quincena: int
+    etiqueta_periodo: str
+    regimen_iva: str
+    nombre_contribuyente: str
+    rif_contribuyente: str
+    cantidad_facturas_confirmadas: int
+    compras_exentas_bs: Decimal
+    compras_base_imponible_bs: Decimal
+    credito_fiscal_compras_bs: Decimal
+    debito_fiscal_ventas_bs: Decimal
+    excedente_periodo_ant_bs: Decimal
+    retenciones_iva_recibidas_bs: Decimal
+    cuota_iva_a_pagar_bs: Decimal
+    excedente_credito_siguiente_bs: Decimal
+    excedente_retenciones_siguiente_bs: Decimal
+    ingresos_brutos_periodo_bs: Decimal
+    porcentaje_anticipo_islr: Decimal
+    anticipo_islr_estimado_bs: Decimal
+    retenciones_islr_terceros_bs: Decimal
+    total_tesoreria_periodo_bs: Decimal
+
+
+class PerfilAriRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    mes_variacion: int = Field(default=1)
+    empresa_agente_retencion: str = Field(default="", max_length=160)
+    rif_agente_retencion: str = Field(default="", max_length=20)
+    remuneraciones_estimadas_bs: MoneyBs = Decimal("0.00")
+    usar_desgravamen_detallado: bool = False
+    est_educacion_bs: MoneyBs = Decimal("0.00")
+    est_hcm_seguros_bs: MoneyBs = Decimal("0.00")
+    est_servicios_medicos_bs: MoneyBs = Decimal("0.00")
+    est_vivienda_bs: MoneyBs = Decimal("0.00")
+    cargas_familiares: int = Field(default=0, ge=0, le=20)
+    impuestos_retenidos_exceso_ant_bs: MoneyBs = Decimal("0.00")
+    remuneraciones_percibidas_hasta_fecha_bs: MoneyBs = Decimal("0.00")
+    impuesto_retenido_hasta_fecha_bs: MoneyBs = Decimal("0.00")
+    valor_ut_bs: Decimal = Field(
+        default=Decimal("9.00"), gt=Decimal("0"), max_digits=12, decimal_places=4
+    )
+
+    @field_validator("mes_variacion")
+    @classmethod
+    def validar_mes_variacion_ari(cls, value: int) -> int:
+        if value not in (1, 3, 6, 9, 12):
+            raise ValueError(
+                "El mes del AR-I debe ser 1 (Enero inicial) o variación 3, 6, 9 o 12."
+            )
+        return value
+
+
+class TermometroAriFacturas(BaseModel):
+    estado: str  # 'superavit_facturas' | 'en_meta_774_ut' | 'deficit_facturas'
+    desgravamen_estimado_ari_bs: Decimal
+    facturas_reales_confirmadas_bs: Decimal
+    salud_real_bs: Decimal
+    educacion_real_bs: Decimal
+    vivienda_real_bs: Decimal
+    diferencia_bs: Decimal
+    mensaje: str
+
+
+class CalculoAriResponse(BaseModel):
+    anio: int
+    mes_variacion: int
+    etiqueta_presentacion: str
+    es_variacion: bool
+    nombre_contribuyente: str
+    rif_contribuyente: str
+    empresa_agente_retencion: str
+    rif_agente_retencion: str
+    valor_ut_bs: Decimal
+    remuneraciones_estimadas_bs: Decimal
+    remuneraciones_estimadas_ut: Decimal
+    supera_1000_ut: bool
+    usar_desgravamen_detallado: bool
+    est_educacion_bs: Decimal
+    est_hcm_seguros_bs: Decimal
+    est_servicios_medicos_bs: Decimal
+    est_vivienda_bs: Decimal
+    desgravamen_estimado_bs: Decimal
+    desgravamen_estimado_ut: Decimal
+    enriquecimiento_gravable_ut: Decimal
+    tramo_porcentaje: Decimal
+    sustraendo_ut: Decimal
+    impuesto_segun_tarifa_ut: Decimal
+    cargas_familiares: int
+    rebaja_personal_y_cargas_ut: Decimal
+    impuestos_retenidos_exceso_ant_bs: Decimal
+    rebaja_exceso_anos_ant_ut: Decimal
+    impuesto_estimado_anual_ut: Decimal
+    impuesto_estimado_anual_bs: Decimal
+    remuneraciones_percibidas_hasta_fecha_bs: Decimal
+    impuesto_retenido_hasta_fecha_bs: Decimal
+    porcentaje_retencion_ari: Decimal
+    retencion_mensual_estimada_bs: Decimal
+    termometro_facturas: TermometroAriFacturas

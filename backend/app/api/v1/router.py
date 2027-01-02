@@ -22,11 +22,15 @@ from app.db.repository import (
     ProjectNotFoundError,
 )
 from app.schemas.factura import (
+    CalculoAriResponse,
+    CierreIvaPeriodoRequest,
+    CierreIvaPeriodoResponse,
     DashboardMensualResponse,
     EstadoFactura,
     ExtraccionPreviewResponse,
     FacturaCrearRequest,
     FacturaGuardada,
+    PerfilAriRequest,
     PerfilIslrAnualRequest,
     ProyectoActivarRequest,
     ProyectoCrearRequest,
@@ -43,13 +47,19 @@ from app.schemas.factura import (
     UsuarioResponse,
 )
 from app.services.export_service import (
+    generate_cierre_iva_forma30_xlsx,
     generate_libro_compras_csv,
     generate_libro_compras_xlsx,
     generate_monthly_backup_zip,
+    generate_planilla_ari_xlsx,
 )
 from app.services.factura_service import FacturaApplicationService
 from app.services.identity_matcher import verify_user_pin
-from app.services.islr_service import build_annual_islr_simulation
+from app.services.islr_service import (
+    build_annual_islr_simulation,
+    build_calculo_ari_anual,
+    build_cierre_iva_periodo,
+)
 
 router = APIRouter()
 
@@ -222,6 +232,7 @@ def _to_proyecto_response(p: dict, active_owner_id: str) -> ProyectoResponse:
         rif_fiscal=p["rif_fiscal"],
         nombre_responsable=p["nombre_responsable"],
         carpeta_comprobantes=p["carpeta_comprobantes"],
+        regimen_iva=p.get("regimen_iva", "ordinario_mensual"),
         color_cajita=p["color_cajita"],
         tiene_pin=p["tiene_pin"],
         activo_en_sesion=(p["id"] == active_owner_id),
@@ -260,6 +271,7 @@ def create_proyecto_endpoint(
             tipo_documento=body.tipo_documento,
             cedula_contribuyente=body.cedula_contribuyente,
             nombre_responsable=body.nombre_responsable,
+            regimen_iva=body.regimen_iva,
             color_cajita=body.color_cajita,
             pin=body.pin,
         )
@@ -503,13 +515,20 @@ def create_factura_endpoint(
 def list_facturas_endpoint(
     anio: Optional[int] = Query(default=None, ge=2000, le=2100),
     mes: Optional[int] = Query(default=None, ge=1, le=12),
+    quincena: Optional[int] = Query(default=None, ge=0, le=2),
     categoria: Optional[RubroGasto] = Query(default=None),
     estado: Optional[EstadoFactura] = Query(default=None),
     service: FacturaApplicationService = Depends(get_service),
     owner_id: str = Depends(get_owner_id),
 ) -> list[FacturaGuardada]:
+    q_filter = quincena if quincena in (1, 2) else None
     return service.repo.list_facturas(
-        owner_id=owner_id, anio=anio, mes=mes, categoria=categoria, estado=estado
+        owner_id=owner_id,
+        anio=anio,
+        mes=mes,
+        quincena=q_filter,
+        categoria=categoria,
+        estado=estado,
     )
 
 
@@ -672,10 +691,147 @@ def update_perfil_islr_endpoint(
     )
 
 
+@router.get("/islr/{anio}/ari", response_model=CalculoAriResponse)
+def get_calculo_ari_endpoint(
+    anio: int,
+    service: FacturaApplicationService = Depends(get_service),
+    owner_id: str = Depends(get_owner_id),
+) -> CalculoAriResponse:
+    if anio < 2000 or anio > 2100:
+        raise HTTPException(status_code=400, detail="Año fiscal fuera de rango.")
+    return build_calculo_ari_anual(repo=service.repo, owner_id=owner_id, anio=anio)
+
+
+@router.put("/islr/{anio}/ari", response_model=CalculoAriResponse)
+def update_calculo_ari_endpoint(
+    anio: int,
+    body: PerfilAriRequest,
+    service: FacturaApplicationService = Depends(get_service),
+    owner_id: str = Depends(get_owner_id),
+) -> CalculoAriResponse:
+    if anio < 2000 or anio > 2100:
+        raise HTTPException(status_code=400, detail="Año fiscal fuera de rango.")
+    service.repo.upsert_perfil_ari_anual(
+        owner_id=owner_id,
+        anio=anio,
+        mes_variacion=body.mes_variacion,
+        empresa_agente_retencion=body.empresa_agente_retencion,
+        rif_agente_retencion=body.rif_agente_retencion,
+        remuneraciones_estimadas_bs=body.remuneraciones_estimadas_bs,
+        usar_desgravamen_detallado=body.usar_desgravamen_detallado,
+        est_educacion_bs=body.est_educacion_bs,
+        est_hcm_seguros_bs=body.est_hcm_seguros_bs,
+        est_servicios_medicos_bs=body.est_servicios_medicos_bs,
+        est_vivienda_bs=body.est_vivienda_bs,
+        cargas_familiares=body.cargas_familiares,
+        impuestos_retenidos_exceso_ant_bs=body.impuestos_retenidos_exceso_ant_bs,
+        remuneraciones_percibidas_hasta_fecha_bs=body.remuneraciones_percibidas_hasta_fecha_bs,
+        impuesto_retenido_hasta_fecha_bs=body.impuesto_retenido_hasta_fecha_bs,
+        valor_ut_bs=body.valor_ut_bs,
+    )
+    return build_calculo_ari_anual(repo=service.repo, owner_id=owner_id, anio=anio)
+
+
+@router.get("/islr/{anio}/ari/export")
+def export_planilla_ari_endpoint(
+    anio: int,
+    service: FacturaApplicationService = Depends(get_service),
+    owner_id: str = Depends(get_owner_id),
+) -> Response:
+    if anio < 2000 or anio > 2100:
+        raise HTTPException(status_code=400, detail="Año fiscal fuera de rango.")
+    ari = build_calculo_ari_anual(repo=service.repo, owner_id=owner_id, anio=anio)
+    xlsx_bytes = generate_planilla_ari_xlsx(ari)
+    filename = f"Planilla_ARI_{anio}_M{ari.mes_variacion:02d}.xlsx"
+    return Response(
+        content=xlsx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.get("/cierre-iva/{anio}/{mes}", response_model=CierreIvaPeriodoResponse)
+def get_cierre_iva_periodo_endpoint(
+    anio: int,
+    mes: int,
+    quincena: int = Query(default=0, ge=0, le=2),
+    service: FacturaApplicationService = Depends(get_service),
+    owner_id: str = Depends(get_owner_id),
+) -> CierreIvaPeriodoResponse:
+    if anio < 2000 or anio > 2100 or mes < 1 or mes > 12:
+        raise HTTPException(status_code=400, detail="Período fiscal fuera de rango.")
+    return build_cierre_iva_periodo(
+        repo=service.repo, owner_id=owner_id, anio=anio, mes=mes, quincena=quincena
+    )
+
+
+@router.put("/cierre-iva/{anio}/{mes}", response_model=CierreIvaPeriodoResponse)
+def update_cierre_iva_periodo_endpoint(
+    anio: int,
+    mes: int,
+    body: CierreIvaPeriodoRequest,
+    service: FacturaApplicationService = Depends(get_service),
+    owner_id: str = Depends(get_owner_id),
+) -> CierreIvaPeriodoResponse:
+    if anio < 2000 or anio > 2100 or mes < 1 or mes > 12:
+        raise HTTPException(status_code=400, detail="Período fiscal fuera de rango.")
+    service.repo.upsert_cierre_iva_periodo(
+        owner_id=owner_id,
+        anio=anio,
+        mes=mes,
+        quincena=body.quincena,
+        debito_fiscal_ventas_bs=body.debito_fiscal_ventas_bs,
+        excedente_periodo_ant_bs=body.excedente_periodo_ant_bs,
+        retenciones_iva_recibidas_bs=body.retenciones_iva_recibidas_bs,
+        ingresos_brutos_periodo_bs=body.ingresos_brutos_periodo_bs,
+        porcentaje_anticipo_islr=body.porcentaje_anticipo_islr,
+        retenciones_islr_terceros_bs=body.retenciones_islr_terceros_bs,
+    )
+    return build_cierre_iva_periodo(
+        repo=service.repo,
+        owner_id=owner_id,
+        anio=anio,
+        mes=mes,
+        quincena=body.quincena,
+    )
+
+
+@router.get("/cierre-iva/{anio}/{mes}/export")
+def export_cierre_iva_periodo_endpoint(
+    anio: int,
+    mes: int,
+    quincena: int = Query(default=0, ge=0, le=2),
+    service: FacturaApplicationService = Depends(get_service),
+    owner_id: str = Depends(get_owner_id),
+) -> Response:
+    if anio < 2000 or anio > 2100 or mes < 1 or mes > 12:
+        raise HTTPException(status_code=400, detail="Período fiscal fuera de rango.")
+    cierre = build_cierre_iva_periodo(
+        repo=service.repo, owner_id=owner_id, anio=anio, mes=mes, quincena=quincena
+    )
+    q_filter = quincena if quincena in (1, 2) else None
+    facturas = service.repo.list_facturas(
+        owner_id=owner_id,
+        anio=anio,
+        mes=mes,
+        quincena=q_filter,
+        estado=EstadoFactura.CONFIRMADA,
+    )
+    xlsx_bytes = generate_cierre_iva_forma30_xlsx(cierre, facturas)
+    q_suffix = f"_Q{quincena}" if quincena in (1, 2) else ""
+    filename = f"Cierre_IVA_Forma30_{anio}_{mes:02d}{q_suffix}.xlsx"
+    return Response(
+        content=xlsx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
 @router.get("/dashboard/{anio}/{mes}", response_model=DashboardMensualResponse)
 def get_dashboard_mensual_endpoint(
     anio: int,
     mes: int,
+    quincena: Optional[int] = Query(default=None, ge=0, le=2),
     categoria: Optional[RubroGasto] = Query(default=None),
     service: FacturaApplicationService = Depends(get_service),
     owner_id: str = Depends(get_owner_id),
@@ -683,7 +839,11 @@ def get_dashboard_mensual_endpoint(
     if mes < 1 or mes > 12:
         raise HTTPException(status_code=400, detail="El mes debe estar entre 1 y 12.")
     return service.build_monthly_dashboard(
-        owner_id=owner_id, anio=anio, mes=mes, categoria_filtro=categoria
+        owner_id=owner_id,
+        anio=anio,
+        mes=mes,
+        quincena=quincena,
+        categoria_filtro=categoria,
     )
 
 
@@ -691,14 +851,17 @@ def get_dashboard_mensual_endpoint(
 def export_libro_compras_endpoint(
     anio: int,
     mes: int,
+    quincena: Optional[int] = Query(default=None, ge=0, le=2),
     formato: Literal["csv", "xlsx", "zip"] = Query(default="xlsx"),
     solo_confirmadas: bool = Query(default=True),
     service: FacturaApplicationService = Depends(get_service),
     owner_id: str = Depends(get_owner_id),
 ) -> Response:
     estado_filter = EstadoFactura.CONFIRMADA if solo_confirmadas else None
+    q_filter = quincena if quincena in (1, 2) else None
+    q_suffix = f"_Q{q_filter}" if q_filter in (1, 2) else ""
     facturas = service.repo.list_facturas(
-        owner_id=owner_id, anio=anio, mes=mes, estado=estado_filter
+        owner_id=owner_id, anio=anio, mes=mes, quincena=q_filter, estado=estado_filter
     )
 
     if formato == "csv":
@@ -707,7 +870,7 @@ def export_libro_compras_endpoint(
             content=content,
             media_type="text/csv; charset=utf-8",
             headers={
-                "Content-Disposition": f'attachment; filename="Libro_Compras_{anio}_{mes:02d}.csv"'
+                "Content-Disposition": f'attachment; filename="Libro_Compras_{anio}_{mes:02d}{q_suffix}.csv"'
             },
         )
     if formato == "xlsx":
@@ -716,7 +879,7 @@ def export_libro_compras_endpoint(
             content=content,
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             headers={
-                "Content-Disposition": f'attachment; filename="Libro_Compras_{anio}_{mes:02d}.xlsx"'
+                "Content-Disposition": f'attachment; filename="Libro_Compras_{anio}_{mes:02d}{q_suffix}.xlsx"'
             },
         )
     content = generate_monthly_backup_zip(
@@ -726,6 +889,6 @@ def export_libro_compras_endpoint(
         content=content,
         media_type="application/zip",
         headers={
-            "Content-Disposition": f'attachment; filename="Respaldo_FactuVE_{anio}_{mes:02d}.zip"'
+            "Content-Disposition": f'attachment; filename="Respaldo_FactuVE_{anio}_{mes:02d}{q_suffix}.zip"'
         },
     )

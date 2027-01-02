@@ -115,6 +115,7 @@ class FacturaApplicationService:
         tipo_documento: str,
         cedula_contribuyente: str,
         nombre_responsable: str,
+        regimen_iva: str = "ordinario_mensual",
         color_cajita: str = "emerald",
         pin: Optional[str] = None,
     ) -> dict[str, Any]:
@@ -124,6 +125,7 @@ class FacturaApplicationService:
             tipo_documento=tipo_documento,
             cedula_contribuyente=cedula_contribuyente,
             nombre_responsable=nombre_responsable,
+            regimen_iva=regimen_iva,
             color_cajita=color_cajita,
             pin=pin,
         )
@@ -445,9 +447,16 @@ class FacturaApplicationService:
         owner_id: str,
         anio: int,
         mes: int,
+        quincena: Optional[int] = None,
         categoria_filtro: Optional[RubroGasto] = None,
     ) -> DashboardMensualResponse:
-        all_month = self.repo.list_facturas(owner_id=owner_id, anio=anio, mes=mes)
+        q_norm = quincena if quincena in (1, 2) else 0
+        all_month = self.repo.list_facturas(
+            owner_id=owner_id,
+            anio=anio,
+            mes=mes,
+            quincena=(q_norm if q_norm in (1, 2) else None),
+        )
         filtered = (
             [f for f in all_month if f.categoria_slug == categoria_filtro]
             if categoria_filtro
@@ -509,6 +518,7 @@ class FacturaApplicationService:
         return DashboardMensualResponse(
             anio=anio,
             mes=mes,
+            quincena=q_norm,
             categoria_filtro=categoria_filtro,
             cantidad_confirmadas=len(confirmadas),
             cantidad_por_revisar=len(por_revisar),

@@ -3,6 +3,7 @@ import {
   ConsolidadoAnualPanel,
   HistorialTasasBcvPanel
 } from '../components/dashboard/AnualYBCVPanel';
+import { CierreForma30Panel } from '../components/dashboard/CierreForma30Panel';
 import { getExportUrl } from '../services/apiClient';
 import {
   RUBRO_LABELS,
@@ -15,6 +16,8 @@ import {
 interface DashboardMensualViewProps {
   anio: number;
   mes: number;
+  quincena: number;
+  isEmpresaJuridica?: boolean;
   categoriaFiltro: RubroGasto | null;
   estadoFiltro: EstadoFactura | null;
   dashboard: DashboardMensualResponse | null;
@@ -25,6 +28,7 @@ interface DashboardMensualViewProps {
   isRefreshingTasaHoy: boolean;
   onRefreshTasaHoy: () => Promise<void>;
   onChangePeriodo: (anio: number, mes: number) => void;
+  onChangeQuincena: (quincena: number) => void;
   onChangeCategoria: (cat: RubroGasto | null) => void;
   onChangeEstado: (est: EstadoFactura | null) => void;
   onEditFactura: (factura: FacturaGuardada) => void;
@@ -68,6 +72,8 @@ const FILTROS_ESTADO: Array<{ value: EstadoFactura | null; label: string }> = [
 export function DashboardMensualView({
   anio,
   mes,
+  quincena,
+  isEmpresaJuridica = false,
   categoriaFiltro,
   estadoFiltro,
   dashboard,
@@ -78,6 +84,7 @@ export function DashboardMensualView({
   isRefreshingTasaHoy,
   onRefreshTasaHoy,
   onChangePeriodo,
+  onChangeQuincena,
   onChangeCategoria,
   onChangeEstado,
   onEditFactura,
@@ -90,7 +97,7 @@ export function DashboardMensualView({
 
   const [queryText, setQueryText] = useState('');
   const [targetDelete, setTargetDelete] = useState<FacturaGuardada | null>(null);
-  const [subMode, setSubMode] = useState<'mensual' | 'anual' | 'bcv'>('mensual');
+  const [subMode, setSubMode] = useState<'mensual' | 'forma30' | 'anual' | 'bcv'>('mensual');
 
   const visibleFacturas = useMemo(() => {
     const q = queryText.trim().toLowerCase();
@@ -127,7 +134,9 @@ export function DashboardMensualView({
       <div
         role="tablist"
         aria-label="Vistas de reportes y tasas"
-        className="grid grid-cols-3 gap-2 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xs"
+        className={`grid gap-2 rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xs ${
+          isEmpresaJuridica ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'
+        }`}
       >
         <button
           type="button"
@@ -140,8 +149,23 @@ export function DashboardMensualView({
               : 'text-slate-600 hover:bg-slate-100'
           }`}
         >
-          📅 Libro Mensual
+          📅 Libro Compras
         </button>
+        {isEmpresaJuridica && (
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subMode === 'forma30'}
+            onClick={() => setSubMode('forma30')}
+            className={`rounded-xl px-3 py-2 text-xs font-bold transition ${
+              subMode === 'forma30'
+                ? 'bg-slate-900 text-white'
+                : 'text-slate-600 hover:bg-slate-100'
+            }`}
+          >
+            🏢 Cierre / Forma 30
+          </button>
+        )}
         <button
           type="button"
           role="tab"
@@ -169,6 +193,15 @@ export function DashboardMensualView({
           💱 Tasas BCV
         </button>
       </div>
+
+      {subMode === 'forma30' && isEmpresaJuridica && (
+        <CierreForma30Panel
+          anio={anio}
+          mes={mes}
+          quincena={quincena}
+          onChangeQuincena={onChangeQuincena}
+        />
+      )}
 
       {subMode === 'anual' && <ConsolidadoAnualPanel anio={anio} />}
 
@@ -219,6 +252,24 @@ export function DashboardMensualView({
               </select>
             </div>
 
+            {isEmpresaJuridica && (
+              <div className="flex flex-col gap-1">
+                <label htmlFor="select-quincena" className="text-xs font-semibold text-slate-600">
+                  Corte Quincenal / Mensual
+                </label>
+                <select
+                  id="select-quincena"
+                  value={quincena}
+                  onChange={(e) => onChangeQuincena(Number(e.target.value))}
+                  className="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm font-semibold text-slate-900"
+                >
+                  <option value={0}>Mes Completo</option>
+                  <option value={1}>1ra Quincena (Días 1-15)</option>
+                  <option value={2}>2da Quincena (Días 16-Fin)</option>
+                </select>
+              </div>
+            )}
+
             <div className="flex flex-col gap-1">
               <label htmlFor={searchInputId} className="text-xs font-semibold text-slate-600">
                 Buscar Comercio / RIF / Factura
@@ -255,21 +306,21 @@ export function DashboardMensualView({
               )
             )}
             <a
-              href={getExportUrl({ anio, mes, formato: 'csv' })}
+              href={getExportUrl({ anio, mes, quincena, formato: 'csv' })}
               download
               className="inline-flex min-h-11 items-center rounded-xl border border-slate-300 bg-slate-50 px-3.5 py-2 text-xs font-bold text-slate-800 hover:bg-slate-100"
             >
               ⬇ CSV
             </a>
             <a
-              href={getExportUrl({ anio, mes, formato: 'xlsx' })}
+              href={getExportUrl({ anio, mes, quincena, formato: 'xlsx' })}
               download
               className="inline-flex min-h-11 items-center rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-900 hover:bg-emerald-100"
             >
               📗 Excel Libro Compras
             </a>
             <a
-              href={getExportUrl({ anio, mes, formato: 'zip' })}
+              href={getExportUrl({ anio, mes, quincena, formato: 'zip' })}
               download
               className="inline-flex min-h-11 items-center rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-white hover:bg-slate-800"
             >

@@ -33,7 +33,13 @@ Puedes crear una **Cajita de Proyecto** para tu declaración personal (`V-...`),
 3. **Semáforo Inteligente "Desgravamen Único (774 UT) vs. Desgravamen Detallado":** Compara en tiempo real tus facturas confirmadas de Salud, Educación y Vivienda frente a las **774 Unidades Tributarias** para indicarte qué opción te ahorra más impuesto.
 4. **Módulo de Ingresos, Retenciones (`ARC`) y Simulador de Tarifas SENIAT:**
    - **Personas Naturales (`V` / `E`):** Cruza sueldos/honorarios, gastos de actividad independiente, mejor desgravamen (`774 UT` o Detallado), **Tarifa N° 1** (8 tramos progresivos del 6% al 34% con sustraendos oficiales en UT), rebaja personal (`10 UT` + `10 UT` por carga familiar) y retenciones `ARC`.
-   - **Personas Jurídicas (`J` / `G`):** Cruza ingresos brutos anuales menos costos/gastos facturados (sin IVA crédito fiscal ni IGTF), **Tarifa N° 2** corporativa (`15%`, `22%` y `34%` en UT) y retenciones de ISLR soportadas.
+   - **Personas Jurídicas (`J` / `G`):** Cruza ingresos brutos anuales menos costos/gastos facturados (sin IVA crédito fiscal ni IGTF), **Tarifa N° 2** corporativa (`15%`, `22%` y `34%` en UT), anticipos pagados y retenciones de ISLR soportadas.
+5. **Planilla `AR-I` para Asalariados (Decreto 1.808 — Enero y Variaciones Trimestrales):**
+   - Calcula el **porcentaje (`%`) oficial de retención en nómina** tanto en la presentación inicial de **Enero** como en las variaciones de **Marzo, Junio, Septiembre y Diciembre**.
+   - Incluye un **Termómetro en Vivo** que compara los desgravámenes estimados en el `AR-I` contra las facturas reales confirmadas en la cajita y exporta la **Planilla `AR-I` en Excel (`.xlsx`)** lista para entregar a Recursos Humanos.
+6. **Cierre Mensual y Quincenal para Empresas (`J` / `G` — Ordinarios y Contribuyentes Especiales):**
+   - Permite configurar cada cajita jurídica como **Contribuyente Ordinario (Mensual)** o **Sujeto Pasivo Especial (Quincenal: 1ra Quincena días 1–15 / 2da Quincena días 16–fin)**.
+   - Incluye **Pre-liquidador de Forma 30 de IVA** (*Débito Fiscal de Ventas − Crédito Fiscal del Libro de Compras − Excedente anterior − Retenciones de IVA 75%/100%*), cálculo de **Anticipo de ISLR (1%)** con traslado automático a la declaración anual, control de retenciones Decreto 1.808 a proveedores y descarga de hoja de cierre en Excel (`.xlsx`).
 
 ---
 

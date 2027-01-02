@@ -14,6 +14,8 @@ CREATE TABLE IF NOT EXISTS proyectos (
     rif_fiscal              TEXT NOT NULL,
     nombre_responsable      TEXT NOT NULL,
     carpeta_comprobantes    TEXT NOT NULL UNIQUE,
+    regimen_iva             TEXT NOT NULL DEFAULT 'ordinario_mensual'
+                            CHECK (regimen_iva IN ('ordinario_mensual', 'especial_quincenal')),
     color_cajita            TEXT NOT NULL DEFAULT 'emerald',
     pin_pbkdf2_hash         TEXT,
     created_at              TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
@@ -180,6 +182,44 @@ CREATE TABLE IF NOT EXISTS perfiles_islr_anual (
     valor_ut_bs                 NUMERIC NOT NULL DEFAULT 9.00 CHECK (valor_ut_bs > 0),
     incluir_iva_en_desgravamen  INTEGER NOT NULL DEFAULT 1 CHECK (incluir_iva_en_desgravamen IN (0, 1)),
     updated_at                  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    PRIMARY KEY (owner_id, anio)
+);
+
+-- 9. CIERRES_IVA_PERIODO (Pre-liquidación Mensual/Quincenal Forma 30 + Anticipos ISLR Empresas)
+CREATE TABLE IF NOT EXISTS cierres_iva_periodo (
+    owner_id                        TEXT NOT NULL,
+    anio                            INTEGER NOT NULL CHECK (anio >= 2000 AND anio <= 2100),
+    mes                             INTEGER NOT NULL CHECK (mes >= 1 AND mes <= 12),
+    quincena                        INTEGER NOT NULL DEFAULT 0 CHECK (quincena IN (0, 1, 2)),
+    debito_fiscal_ventas_bs         NUMERIC NOT NULL DEFAULT 0.00 CHECK (debito_fiscal_ventas_bs >= 0),
+    excedente_periodo_ant_bs        NUMERIC NOT NULL DEFAULT 0.00 CHECK (excedente_periodo_ant_bs >= 0),
+    retenciones_iva_recibidas_bs    NUMERIC NOT NULL DEFAULT 0.00 CHECK (retenciones_iva_recibidas_bs >= 0),
+    ingresos_brutos_periodo_bs      NUMERIC NOT NULL DEFAULT 0.00 CHECK (ingresos_brutos_periodo_bs >= 0),
+    porcentaje_anticipo_islr        NUMERIC NOT NULL DEFAULT 1.00 CHECK (porcentaje_anticipo_islr >= 0 AND porcentaje_anticipo_islr <= 10),
+    retenciones_islr_terceros_bs    NUMERIC NOT NULL DEFAULT 0.00 CHECK (retenciones_islr_terceros_bs >= 0),
+    updated_at                      TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    PRIMARY KEY (owner_id, anio, mes, quincena)
+);
+
+-- 10. PERFILES_ARI_ANUAL (Planilla AR-I Decreto 1.808 para Personas Naturales Asalariadas)
+CREATE TABLE IF NOT EXISTS perfiles_ari_anual (
+    owner_id                                TEXT NOT NULL,
+    anio                                    INTEGER NOT NULL CHECK (anio >= 2000 AND anio <= 2100),
+    mes_variacion                           INTEGER NOT NULL DEFAULT 1 CHECK (mes_variacion IN (1, 3, 6, 9, 12)),
+    empresa_agente_retencion                TEXT NOT NULL DEFAULT '',
+    rif_agente_retencion                    TEXT NOT NULL DEFAULT '',
+    remuneraciones_estimadas_bs             NUMERIC NOT NULL DEFAULT 0.00 CHECK (remuneraciones_estimadas_bs >= 0),
+    usar_desgravamen_detallado              INTEGER NOT NULL DEFAULT 0 CHECK (usar_desgravamen_detallado IN (0, 1)),
+    est_educacion_bs                        NUMERIC NOT NULL DEFAULT 0.00 CHECK (est_educacion_bs >= 0),
+    est_hcm_seguros_bs                      NUMERIC NOT NULL DEFAULT 0.00 CHECK (est_hcm_seguros_bs >= 0),
+    est_servicios_medicos_bs                NUMERIC NOT NULL DEFAULT 0.00 CHECK (est_servicios_medicos_bs >= 0),
+    est_vivienda_bs                         NUMERIC NOT NULL DEFAULT 0.00 CHECK (est_vivienda_bs >= 0),
+    cargas_familiares                       INTEGER NOT NULL DEFAULT 0 CHECK (cargas_familiares >= 0 AND cargas_familiares <= 20),
+    impuestos_retenidos_exceso_ant_bs       NUMERIC NOT NULL DEFAULT 0.00 CHECK (impuestos_retenidos_exceso_ant_bs >= 0),
+    remuneraciones_percibidas_hasta_fecha_bs NUMERIC NOT NULL DEFAULT 0.00 CHECK (remuneraciones_percibidas_hasta_fecha_bs >= 0),
+    impuesto_retenido_hasta_fecha_bs        NUMERIC NOT NULL DEFAULT 0.00 CHECK (impuesto_retenido_hasta_fecha_bs >= 0),
+    valor_ut_bs                             NUMERIC NOT NULL DEFAULT 9.00 CHECK (valor_ut_bs > 0),
+    updated_at                              TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
     PRIMARY KEY (owner_id, anio)
 );
 
